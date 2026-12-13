@@ -1,0 +1,207 @@
+"""Application workflow. Default is read-only inspection, not submission."""
+from __future__ import annotations
+from contextlib import closing
+import re
+from pathlib import Path
+
+import httpx
+
+from applypilot.apply import approved_answers as answers, ledger
+from applypilot.apply.safe_routes import approved_route, current_posting, application_keys
+from applypilot.apply.native_browser import NativeBrowser, build_plan
+from applypilot.jobgetter_policy import assess, load_policy
+from applypilot.materials import (root_path, initialize as initialize_materials, latest_valid,
+                                  eligible_jobs, posting_hash)
+from applypilot.materials_claims import load_approval, sha, canonical
+
+
+def application_root():
+    from applypilot.config import APP_DIR
+    return APP_DIR / "jobgetter-private" / "applications"
+
+
+def setup(conn):
+    ledger.initialize(conn)
+    initialize_materials(conn)
+
+
+def safe_display(value):
+    # Avoid ANSI/control injection from employer-provided job descriptions/labels.
+    return "".join(c for c in str(value or "") if c in "\n\t" or (c.isprintable() and ord(c)!=127))
+
+
+def job_for(conn, url):
+    rows=conn.execute("SELECT * FROM jobs WHERE url=? OR application_url=? LIMIT 2",(url,url)).fetchall()
+    if len(rows)!=1:
+        raise ValueError("Expected exactly one matching job; use its exact stored URL")
+    return dict(rows[0])
+
+
+def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
+    if job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
+        raise ValueError("Job has protected application status")
+    if (job.get("fit_score") or 0)<min_score or job.get("jobgetter_state") in ("reject","duplicate"):
+        raise ValueError("Job below threshold or filtered")
+    if not job.get("full_description"):
+        raise ValueError("Missing posting description")
+    policy=load_policy()
+    if assess(job,policy)["state"]=="reject":
+        raise ValueError("Job fails current configured constraints")
+    conflict=ledger.find_conflict(conn,job)
+    if conflict:
+        raise ValueError(conflict)
+    route=approved_route(job,answer_data["approved_routes"])
+    bundle=latest_valid(conn,material_root,job)
+    if not bundle:
+        raise ValueError("No current source-verified material bundle")
+    return route,bundle,policy
+
+
+def candidates(conn, material_root, answer_data, min_score=8, limit=30):
+    setup(conn)
+    result=[]
+    for job in eligible_jobs(conn,min_score):
+        if len(result)>=limit:
+            break
+        try:
+            route,bundle,_=verify_eligibility(conn,job,material_root,answer_data,min_score)
+            result.append({"url":job["url"],"title":job["title"],"score":job["fit_score"],
+                           "status":"eligible_for_inspection","route":route.permission,"bundle":bundle["bundle_id"]})
+        except Exception as exc:
+            # Never expose raw exception paths, credentials or response content in reports.
+            reason=str(exc) if type(exc) is ValueError else type(exc).__name__
+            result.append({"url":job["url"],"title":job["title"],"score":job["fit_score"],
+                           "status":"review_required","reason":reason})
+    return result
+
+
+def equivalent_posting(job,live):
+    # Whitespace normalization only; no fuzzy guessing that a changed advert
+    # is equivalent. A refreshed posting must be rescored and re-prepared.
+    compact=lambda v:" ".join(str(v or "").split())
+    return all(compact(job.get(k))==compact(live.get(k)) for k in ("full_description","location","salary"))
+
+
+def refresh(conn, url, answer_data, client=None):
+    """Explicitly refresh an exact direct job and preserve historical score/context."""
+    setup(conn)
+    job=job_for(conn,url)
+    if job.get("applied_at") or job.get("apply_status") not in (None,"failed") or ledger.find_conflict(conn,job):
+        raise ValueError("Cannot refresh an application with protected history")
+    route=approved_route(job,answer_data["approved_routes"])
+    own=client is None
+    client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
+    try:
+        live,_,_=current_posting(client,route,job)
+    finally:
+        if own:
+            client.close()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        fresh=job_for(conn,job["url"])
+        if posting_hash(fresh)!=posting_hash(job) or ledger.find_conflict(conn,fresh):
+            raise ValueError("Job changed or became reserved")
+        conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_posting_history
+            (id INTEGER PRIMARY KEY, job_url TEXT, snapshot TEXT, at TEXT)""")
+        conn.execute("INSERT INTO jobgetter_posting_history(job_url,snapshot,at) VALUES(?,?,?)",
+                     (job["url"],canonical({k:job.get(k) for k in ("title","location","salary",
+                      "full_description","application_url","fit_score","score_reasoning","scored_at",
+                      "tailored_resume_path","cover_letter_path","tailor_attempts","cover_attempts")}).decode(),
+                      ledger.now()))
+        conn.execute("""UPDATE jobs SET title=?,location=?,salary=?,full_description=?,description=?,
+            application_url=?,detail_scraped_at=?,detail_error=NULL,fit_score=NULL,score_reasoning=NULL,scored_at=NULL,
+            tailored_resume_path=NULL,cover_letter_path=NULL,jobgetter_state=NULL,jobgetter_reason=NULL
+            WHERE url=?""",(live["title"],live["location"],live["salary"],live["full_description"],
+                           live["full_description"][:500],live.get("application_url") or live["url"],ledger.now(),job["url"]))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {"status":"refreshed_rescore_required","url":job["url"]}
+
+
+def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=False,
+                      material_root=None, answer_root=None, client=None, browser_factory=NativeBrowser,
+                      confirm=input, display=print):
+    """One job only. No typing/upload/click in preview. Explicit confirmation
+    is bound to the exact live job, approved answers and verified bundle.
+    """
+    setup(conn)
+    material_root=Path(material_root) if material_root is not None else root_path()
+    answer_root=Path(answer_root) if answer_root is not None else application_root()
+    job=job_for(conn,url)
+    answer_id,data=answers.load(answer_root)
+    route,bundle,policy=verify_eligibility(conn,job,material_root,data,min_score)
+    own=client is None
+    client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
+    attempt=None
+    submitting=False
+    try:
+        live,decision,live_hash=current_posting(client,route,job,policy)
+        if not equivalent_posting(job,live):
+            return {"status":"review_required","reason":"Live posting differs; refresh, rescore and prepare again","url":job["url"]}
+        with browser_factory(route,headless=headless) as browser:
+            snapshot=browser.inspect()
+            plan=build_plan(snapshot,route,data,bundle)
+            result={"url":job["url"],"title":job["title"],"route":route.permission,
+                    "status":"review_required" if plan["blockers"] else "preview_ready",
+                    "blockers":plan["blockers"],"policy_flags":decision["reasons"],
+                    "fields":[{"label":op["label"],"kind":op["kind"]} for op in plan["operations"]],
+                    "bundle_id":bundle["bundle_id"],"approval_id":answer_id}
+            if not live_submit or plan["blockers"]:
+                return result
+            # Review the actual posting and answers locally, not in logs or cloud.
+            display("\nApplication review: "+safe_display(live["title"]))
+            display("Employer portal: "+route.posting_url)
+            display("Location: "+safe_display(live["location"])+" | Salary: "+safe_display(live["salary"] or "not disclosed"))
+            display("Live description:\n"+safe_display(live["full_description"]))
+            display("Stored fit assessment (not an eligibility guarantee):\n"+safe_display(job.get("score_reasoning")))
+            display("Policy flags: "+safe_display("; ".join(decision["reasons"]) or "none"))
+            display("Attachments: "+safe_display(", ".join(str(p) for k,p in bundle["paths"].items() if k.endswith(".pdf"))))
+            display("Review all answers before authorizing their transmission:")
+            for op in plan["operations"]:
+                display(safe_display(op["label"])+": "+safe_display(op.get("display",op["value"])))
+            challenge="SUBMIT "+route.requisition
+            display("Confirm that the vacancy, compensation, location, qualifications, route permissions, attachments and every answer are acceptable.")
+            if confirm("Type "+challenge+" to submit once (anything else cancels): ").strip()!=challenge:
+                return {**result,"status":"cancelled"}
+            # Revalidate sources, exact posting, answers, and material bytes after the human review.
+            fresh=job_for(conn,job["url"])
+            fresh_id,fresh_answers=answers.load(answer_root)
+            fresh_route,fresh_bundle,fresh_policy=verify_eligibility(conn,fresh,material_root,fresh_answers,min_score)
+            if (fresh_id!=answer_id or fresh_route!=route or fresh_bundle["bundle_id"]!=bundle["bundle_id"]
+                or posting_hash(fresh)!=posting_hash(job)):
+                raise ValueError("Approved application inputs changed during review")
+            _,_,again_hash=current_posting(client,route,fresh,fresh_policy)
+            if again_hash!=live_hash:
+                raise ValueError("Live posting changed during review")
+            attempt=ledger.reserve(conn,fresh,bundle["bundle_id"],route.key)
+            # Network writes remain blocked while controls are populated.
+            browser.fill(plan,fresh_bundle)
+            if answers.load(answer_root)[0]!=answer_id or latest_valid(conn,material_root,job_for(conn,job["url"]))["bundle_id"]!=bundle["bundle_id"]:
+                raise ValueError("Approved inputs changed before submission")
+            ledger.transition(conn,attempt,"submitting")
+            submitting=True
+            confirmed=browser.submit(plan)
+            if confirmed:
+                ledger.transition(conn,attempt,"submitted",evidence="provider_confirmation")
+                return {**result,"status":"submitted","attempt_id":attempt}
+            ledger.transition(conn,attempt,"uncertain",reason="no positive provider confirmation")
+            return {**result,"status":"uncertain","attempt_id":attempt}
+    except BaseException as exc:
+        if attempt:
+            try:
+                ledger.transition(conn,attempt,"uncertain" if submitting else "review_required",
+                                  reason=type(exc).__name__)
+            except Exception:
+                # A persisted reservation/submitting row still blocks duplicates.
+                pass
+        if isinstance(exc,(KeyboardInterrupt,SystemExit)):
+            raise
+        if attempt:
+            return {"url":job["url"],"status":"uncertain" if submitting else "review_required",
+                    "attempt_id":attempt,"reason":type(exc).__name__}
+        raise
+    finally:
+        if own:
+            client.close()

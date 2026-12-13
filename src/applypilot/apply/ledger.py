@@ -1,0 +1,153 @@
+"""Durable submission ledger: uncertain is not failed and is never auto-retried."""
+from datetime import datetime, timezone
+import secrets
+
+from applypilot.apply.safe_routes import application_keys
+
+BLOCKING = {"reserved", "submitting", "submitted", "uncertain", "manual_applied"}
+TRANSITIONS = {
+    "reserved": {"cancelled", "review_required", "submitting"},
+    "submitting": {"submitted", "uncertain"},
+    "uncertain": {"manual_applied", "confirmed_not_submitted"},
+    "reserved_recovered": {"confirmed_not_submitted", "manual_applied"},
+}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def initialize(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS jobgetter_application_attempts (
+            id TEXT PRIMARY KEY, job_url TEXT NOT NULL, bundle_id TEXT,
+            route_key TEXT, state TEXT NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL, reason TEXT, evidence TEXT
+        );
+        CREATE TABLE IF NOT EXISTS jobgetter_application_identities (
+            identity TEXT PRIMARY KEY, attempt_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jobgetter_application_events (
+            id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
+            state TEXT NOT NULL, at TEXT NOT NULL, reason TEXT
+        );
+    """)
+
+
+def find_conflict(conn, job):
+    keys = application_keys(job)
+    if not keys:
+        return "missing job identity"
+    for key in sorted(keys):
+        row = conn.execute("SELECT attempt_id FROM jobgetter_application_identities WHERE identity=?", (key,)).fetchone()
+        if row:
+            return "existing application reservation or submission: " + row[0]
+    for row in conn.execute("""SELECT url,application_url FROM jobs
+        WHERE applied_at IS NOT NULL OR apply_status IN ('applied','in_progress','submitted','uncertain')"""):
+        if keys & application_keys(dict(row)):
+            return "matching legacy application history"
+    return None
+
+
+def reserve(conn, job, bundle_id, route_key):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if bundle_id is not None:
+            from applypilot.materials import posting_hash
+            row = conn.execute("SELECT * FROM jobs WHERE url=?", (job["url"],)).fetchone()
+            if not row or posting_hash(dict(row)) != posting_hash(job) or row["fit_score"] != job.get("fit_score") or row["apply_status"] not in (None,"failed"):
+                raise ValueError("Job changed before reservation")
+        conflict = find_conflict(conn, job)
+        if conflict:
+            raise ValueError(conflict)
+        aid = secrets.token_hex(12)
+        stamp = now()
+        conn.execute("""INSERT INTO jobgetter_application_attempts
+            (id,job_url,bundle_id,route_key,state,created_at,updated_at)
+            VALUES(?,?,?,?, 'reserved',?,?)""", (aid,job["url"],bundle_id,route_key,stamp,stamp))
+        conn.executemany("INSERT INTO jobgetter_application_identities VALUES(?,?)",
+                         [(key,aid) for key in sorted(application_keys(job))])
+        conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at) VALUES(?,?,?)",
+                     (aid,"reserved",stamp))
+        conn.commit()
+        return aid
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def transition(conn, aid, target, reason=None, evidence=None):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT state,job_url FROM jobgetter_application_attempts WHERE id=?", (aid,)).fetchone()
+        if not row or target not in TRANSITIONS.get(row["state"], set()):
+            raise ValueError("Invalid application transition")
+        stamp = now()
+        if target == "submitted" and evidence not in ("provider_confirmation",):
+            raise ValueError("Positive provider confirmation required")
+        if target == "manual_applied" and evidence != "user_attestation":
+            raise ValueError("Manual submission requires explicit user attestation")
+        conn.execute("""UPDATE jobgetter_application_attempts SET state=?,updated_at=?,reason=?,evidence=?
+            WHERE id=?""", (target,stamp,reason,evidence,aid))
+        conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at,reason) VALUES(?,?,?,?)",
+                     (aid,target,stamp,reason))
+        if target in ("cancelled","review_required","confirmed_not_submitted"):
+            conn.execute("DELETE FROM jobgetter_application_identities WHERE attempt_id=?", (aid,))
+        if target in ("submitted","manual_applied"):
+            conn.execute("""UPDATE jobs SET applied_at=COALESCE(applied_at,?), apply_status='applied',
+                verification_confidence=? WHERE url=?""", (stamp,evidence,row["job_url"]))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def manual_applied(conn, job):
+    """Explicit user attestation; can reserve a previously unknown external URL."""
+    aid = reserve(conn, job, None, None)
+    # A manual record is not evidence of an automated submission.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        stamp = now()
+        conn.execute("""UPDATE jobgetter_application_attempts SET state='manual_applied',updated_at=?,
+            evidence='user_attestation' WHERE id=? AND state='reserved'""",(stamp,aid))
+        conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at) VALUES(?,?,?)",
+                     (aid,"manual_applied",stamp))
+        conn.execute("""UPDATE jobs SET applied_at=COALESCE(applied_at,?),apply_status='applied',
+            verification_confidence='user_attestation' WHERE url=?""",(stamp,job["url"]))
+        conn.commit()
+        return aid
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def recover(conn):
+    """Only call after checking that no other application process is running.
+
+    A crash before the click can be reconciled by the user. A crash after the
+    durable submitting transition must always be treated as uncertain.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = list(conn.execute("SELECT id,state FROM jobgetter_application_attempts WHERE state IN ('reserved','submitting')"))
+        stamp = now()
+        for row in rows:
+            target = "uncertain" if row["state"]=="submitting" else "reserved_recovered"
+            conn.execute("UPDATE jobgetter_application_attempts SET state=?,updated_at=?,reason='interrupted' WHERE id=?",
+                         (target,stamp,row["id"]))
+            conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at,reason) VALUES(?,?,?,'interrupted')",
+                         (row["id"],target,stamp))
+        conn.commit()
+        return len(rows)
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def report(conn):
+    return {"counts":{row[0]:row[1] for row in conn.execute(
+                "SELECT state,COUNT(*) FROM jobgetter_application_attempts GROUP BY state")},
+            "unresolved":[dict(row) for row in conn.execute("""SELECT id,job_url,state,reason,updated_at
+                FROM jobgetter_application_attempts WHERE state IN ('reserved','submitting','uncertain','reserved_recovered')
+                ORDER BY created_at""")]}

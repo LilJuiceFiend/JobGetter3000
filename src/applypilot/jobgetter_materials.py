@@ -18,6 +18,7 @@ def main():
     approve.add_argument("--text", type=Path, default=RESUME_PATH)
     approve.add_argument("--pdf", type=Path, default=RESUME_PDF_PATH)
     approve.add_argument("--claims", type=Path)
+    approve.add_argument("--cover-style", choices=("direct","hello","formal","brief"))
     approve.add_argument("--confirm", action="store_true", help="I reviewed and approve these exact files")
     prepare = sub.add_parser("prepare", help="Build materials without making applications")
     prepare.add_argument("--min-score", type=int, default=8, choices=range(1,11))
@@ -42,7 +43,7 @@ def main():
     elif args.command == "approve":
         if not args.confirm:
             parser.error("Review both original files and any claims; pass --confirm only when accurate")
-        aid = snapshot(root, args.text, args.pdf, args.claims)
+        aid = snapshot(root, args.text, args.pdf, args.claims, args.cover_style)
         print(json.dumps({"approval_id": aid, "mode": "claim_reordering" if args.claims else "original_only"}))
     elif args.command == "prepare":
         if not 1 <= args.limit <= 500:
@@ -59,7 +60,7 @@ def main():
             print(json.dumps({"approval": "missing_or_invalid", "error_type": type(exc).__name__}))
             return 1
         print(json.dumps({"approval_id": approval[0], **audit_materials(conn, root, args.min_score),
-                          "application_execution": "disabled_pending_pass4"}, indent=2))
+                          "application_execution": "separate_reviewed_application_workflow"}, indent=2))
     else:
         conn = init_db()
         initialize(conn)
@@ -71,7 +72,7 @@ def main():
             parser.error("No current verified material bundle")
         print(json.dumps({"bundle_id": bundle["bundle_id"], "manifest": bundle["manifest"],
                           "paths": {k: str(v) for k,v in bundle["paths"].items()},
-                          "application_execution": "disabled_pending_pass4"}, indent=2))
+                          "application_execution": "separate_reviewed_application_workflow"}, indent=2))
     return 0
 
 
