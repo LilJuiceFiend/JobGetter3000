@@ -291,8 +291,16 @@ def status() -> None:
 
     console.print(summary)
 
+    if stats.get("triage"):
+        triage_table = Table(title="Discovery Triage")
+        triage_table.add_column("State")
+        triage_table.add_column("Jobs", justify="right")
+        for state, count in stats["triage"]:
+            triage_table.add_row(state, str(count))
+        console.print(triage_table)
+
     # Score distribution
-    if stats["score_distribution"]:
+    if stats["score_distribution"]: 
         dist_table = Table(title="\nScore Distribution", show_header=True, header_style="bold yellow")
         dist_table.add_column("Score", justify="center")
         dist_table.add_column("Count", justify="right")
