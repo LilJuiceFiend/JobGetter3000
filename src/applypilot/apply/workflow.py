@@ -79,7 +79,7 @@ def equivalent_posting(job,live):
     # Whitespace normalization only; no fuzzy guessing that a changed advert
     # is equivalent. A refreshed posting must be rescored and re-prepared.
     compact=lambda v:" ".join(str(v or "").split())
-    return compact(job.get("full_description"))==compact(live.get("full_description"))
+    return all(compact(job.get(k))==compact(live.get(k)) for k in ("full_description","location","salary"))
 
 
 def refresh(conn, url, answer_data, client=None):
@@ -105,10 +105,12 @@ def refresh(conn, url, answer_data, client=None):
             (id INTEGER PRIMARY KEY, job_url TEXT, snapshot TEXT, at TEXT)""")
         conn.execute("INSERT INTO jobgetter_posting_history(job_url,snapshot,at) VALUES(?,?,?)",
                      (job["url"],canonical({k:job.get(k) for k in ("title","location","salary",
-                      "full_description","application_url","fit_score","score_reasoning","scored_at")}).decode(),
+                      "full_description","application_url","fit_score","score_reasoning","scored_at",
+                      "tailored_resume_path","cover_letter_path","tailor_attempts","cover_attempts")}).decode(),
                       ledger.now()))
         conn.execute("""UPDATE jobs SET title=?,location=?,salary=?,full_description=?,description=?,
-            application_url=?,detail_scraped_at=?,detail_error=NULL,fit_score=NULL,score_reasoning=NULL,scored_at=NULL
+            application_url=?,detail_scraped_at=?,detail_error=NULL,fit_score=NULL,score_reasoning=NULL,scored_at=NULL,
+            tailored_resume_path=NULL,cover_letter_path=NULL,jobgetter_state=NULL,jobgetter_reason=NULL
             WHERE url=?""",(live["title"],live["location"],live["salary"],live["full_description"],
                            live["full_description"][:500],live.get("application_url") or live["url"],ledger.now(),job["url"]))
         conn.commit()
@@ -176,6 +178,8 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
             attempt=ledger.reserve(conn,fresh,bundle["bundle_id"],route.key)
             # Network writes remain blocked while controls are populated.
             browser.fill(plan,fresh_bundle)
+            if answers.load(answer_root)[0]!=answer_id or latest_valid(conn,material_root,job_for(conn,job["url"]))["bundle_id"]!=bundle["bundle_id"]:
+                raise ValueError("Approved inputs changed before submission")
             ledger.transition(conn,attempt,"submitting")
             submitting=True
             confirmed=browser.submit(plan)
