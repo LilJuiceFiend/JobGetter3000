@@ -13,7 +13,7 @@ from applypilot.materials_claims import atomic_write, canonical, read_json
 from applypilot.materials import root_path
 
 
-def main(argv=None):
+def _main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     commands=parser.add_subparsers(dest="command",required=True)
     commands.add_parser("draft-answers")
@@ -105,6 +105,20 @@ def main(argv=None):
         # Known validation messages are controlled; never dump HTTP/Playwright
         # exception content which can contain credentials, paths, or form values.
         print(json.dumps({"status":"review_required","reason":str(exc) if type(exc) is ValueError else type(exc).__name__}))
+        return 1
+
+
+def main(argv=None):
+    from applypilot.operations import operation_root
+    from applypilot.operations_budget import process_lock
+    load_env()
+    if not enabled():
+        return _main(argv)
+    try:
+        with process_lock(operation_root()/"operation.lock"):
+            return _main(argv)
+    except RuntimeError:
+        print("Another JobGetter operation is active; no application attempted.")
         return 1
 
 
