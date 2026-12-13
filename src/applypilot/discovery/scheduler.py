@@ -84,7 +84,9 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
                     else:
                         # Only these observed identities are used for detail-fetch dedup.
                         existing = set()
-                        for row in conn.execute("SELECT url,application_url FROM jobs"):
+                        for row in conn.execute("""SELECT url,application_url FROM jobs
+                            WHERE COALESCE(full_description,'')!='' OR applied_at IS NOT NULL
+                               OR apply_status IS NOT NULL OR tailored_resume_path IS NOT NULL"""):
                             existing.update(identity_keys(dict(row)))
                         jobs = fetch_employer(client, provider, token, cfg, source["attempts"]+1,
                                               policy, existing, sleep)
