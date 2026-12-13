@@ -301,6 +301,9 @@ def fetch_details(employer: dict, jobs: list[dict]) -> list[dict]:
             time.sleep(0.5)
         if "detail_error" in job:
             errors += 1
+            if enabled() and any(k in job["detail_error"].lower() for k in ("429", "403", "too many requests", "forbidden")):
+                log.warning("Workday access restriction; stopping details for this employer/query")
+                return jobs[:completed]
 
         if completed % 20 == 0 or completed == len(jobs):
             elapsed = time.time() - t0
