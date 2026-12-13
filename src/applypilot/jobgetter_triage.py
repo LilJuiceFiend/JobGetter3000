@@ -1,0 +1,51 @@
+"""Reversible triage of existing records, without deleting history."""
+import json
+from collections import Counter
+
+from applypilot.jobgetter_policy import assess, identity_keys, load_policy
+
+ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate', 'protected')"
+
+
+def triage(conn, policy=None):
+    policy = policy or load_policy()
+    counts = Counter()
+    # Prefer records with application history, prepared materials, or enrichment.
+    # Distinct requisition identities survive even when their titles are identical.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = [dict(row) for row in conn.execute("""
+            SELECT * FROM jobs ORDER BY
+                CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0
+                     WHEN tailored_resume_path IS NOT NULL THEN 1
+                     WHEN full_description IS NOT NULL THEN 2 ELSE 3 END,
+                discovered_at, url
+        """)]
+        seen = {}
+        for job in rows:
+            result = assess(job, policy)
+            state, reasons = result["state"], result["reasons"]
+            keys = identity_keys(job)
+            protected = bool(job.get("applied_at") or job.get("apply_status") in ("applied", "in_progress")
+                             or job.get("tailored_resume_path"))
+            duplicate = next((seen[k] for k in sorted(keys) if k in seen), None)
+            if duplicate and not protected:
+                state, reasons = "duplicate", ["Same posting identity as " + duplicate]
+            elif protected:
+                state, reasons = "protected", ["Existing application history or prepared materials"] + reasons
+            if state in ("keep", "review", "protected"):
+                for key in keys:
+                    seen.setdefault(key, job["url"])
+            conn.execute("UPDATE jobs SET jobgetter_state=?, jobgetter_reason=? WHERE url=?",
+                         (state, json.dumps(reasons), job["url"]))
+            counts[state] += 1
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return dict(counts)
+
+
+def active_condition():
+    from applypilot.jobgetter_router import enabled
+    return ACTIVE_SQL if enabled() else "1=1"

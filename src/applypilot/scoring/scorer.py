@@ -113,9 +113,18 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     """
     resume_text = RESUME_PATH.read_text(encoding="utf-8")
     conn = get_connection()
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.database import ensure_columns
+        from applypilot.jobgetter_triage import triage
+        ensure_columns(conn)
+        triage(conn)
 
     if rescore:
         query = "SELECT * FROM jobs WHERE full_description IS NOT NULL AND applied_at IS NULL AND tailored_resume_path IS NULL"
+        if enabled():
+            from applypilot.jobgetter_triage import active_condition
+            query += " AND " + active_condition()
         if limit > 0:
             query += f" LIMIT {limit}"
         jobs = conn.execute(query).fetchall()
@@ -131,7 +140,6 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
         columns = jobs[0].keys()
         jobs = [dict(zip(columns, row)) for row in jobs]
 
-    from applypilot.jobgetter_router import enabled
     if enabled():
         return _run_batched(conn, resume_text, jobs)
 
@@ -190,12 +198,14 @@ def _run_batched(conn, resume_text, jobs):
     from applypilot.jobgetter_router import approved_summary, make_router
     from applypilot.scoring.batch import score_batches
 
+    from applypilot.jobgetter_policy import load_policy
+    policy = load_policy()
     summary = approved_summary()
     router = make_router()
     t0 = time.time()
     scored = errors = 0
     try:
-        for batch, results in score_batches(router, resume_text, summary, jobs):
+        for batch, results in score_batches(router, resume_text, summary, jobs, policy):
             now = datetime.now(timezone.utc).isoformat()
             for job, result in zip(batch, results, strict=True):
                 if result is None:

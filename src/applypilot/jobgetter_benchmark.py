@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from applypilot.config import RESUME_PATH
+from applypilot.jobgetter_policy import load_policy
 from applypilot.jobgetter_router import approved_summary, make_router
 from applypilot.scoring.batch import score_batches
 
@@ -30,6 +31,7 @@ def main():
         """, (args.limit,))]
     if not jobs:
         parser.error("No enriched jobs available")
+    policy = load_policy()
     summary = approved_summary()
     resume = summary or RESUME_PATH.read_text(encoding="utf-8")
     router = make_router()
@@ -37,7 +39,7 @@ def main():
     counts = Counter()
     failed = 0
     try:
-        for batch, results in score_batches(router, resume, summary, jobs):
+        for batch, results in score_batches(router, resume, summary, jobs, policy):
             for job, result in zip(batch, results, strict=True):
                 if result:
                     counts[result["model"]] += 1

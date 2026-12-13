@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.1"]
+discovery = ["python-jobspy>=1.1", "curl-cffi>=0.7"]
 
 [project.scripts]
 applypilot = "applypilot.cli:app"

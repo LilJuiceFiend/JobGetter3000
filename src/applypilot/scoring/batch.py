@@ -50,26 +50,32 @@ def parse_batch(text, count):
     return [by_id[i] for i in range(count)]
 
 
-def score_batch(router, resume, summary, jobs):
+def score_batch(router, resume, summary, jobs, policy=None):
     if not 1 <= len(jobs) <= BATCH_SIZE:
         raise ValueError("Batch size outside supported range")
-    local = messages(summary or resume, jobs)
-    cloud = messages(summary, jobs) if summary else None
-    results, model = router.complete("score", local, cloud,
-                                     lambda text: parse_batch(text, len(jobs)), max_tokens=2048)
+    if policy is not None:
+        from applypilot.scoring.weighted import messages as weighted_messages, parse_weighted
+        build = weighted_messages
+        validate = lambda text: parse_weighted(text, jobs, policy)
+    else:
+        build = messages
+        validate = lambda text: parse_batch(text, len(jobs))
+    local = build(summary or resume, jobs)
+    cloud = build(summary, jobs) if summary else None
+    results, model = router.complete("score", local, cloud, validate, max_tokens=3072 if policy is not None else 2048)
     for result in results:
         result["model"] = model
     return results
 
 
-def score_batches(router, resume, summary, jobs):
+def score_batches(router, resume, summary, jobs, policy=None):
     """Yield (jobs, results), split a failed batch once into singles.
     A failed singleton is explicitly unscored and never silently assigned zero.
     """
     for start in range(0, len(jobs), BATCH_SIZE):
         batch = jobs[start:start + BATCH_SIZE]
         try:
-            yield batch, score_batch(router, resume, summary, batch)
+            yield batch, score_batch(router, resume, summary, batch, policy)
         except Exception as exc:
             log.warning("Batch failed (%s); retrying individual jobs", type(exc).__name__)
             if len(batch) == 1:
@@ -77,7 +83,7 @@ def score_batches(router, resume, summary, jobs):
                 continue
             for job in batch:
                 try:
-                    yield [job], score_batch(router, resume, summary, [job])
+                    yield [job], score_batch(router, resume, summary, [job], policy)
                 except Exception as single_exc:
                     log.warning("Single score failed (%s)", type(single_exc).__name__)
                     yield [job], [None]

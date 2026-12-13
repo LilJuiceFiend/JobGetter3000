@@ -203,12 +203,21 @@ def search_employer(
     page_size = 20
     max_pages = 25  # Cap at 500 results
     total = None
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_policy import assess, load_policy
+        policy = load_policy()
+        max_pages = 3
+    else:
+        policy = None
 
     while True:
         try:
             data = workday_search(employer, search_text, limit=page_size, offset=offset)
         except Exception as e:
             log.error("%s: API error at offset %d: %s", employer["name"], offset, e)
+            if not all_jobs:
+                raise
             break
 
         if total is None:
@@ -221,7 +230,10 @@ def search_employer(
 
         for j in postings:
             loc = j.get("locationsText", "")
-            if location_filter and accept_locs is not None and reject_locs is not None:
+            if policy is not None:
+                if assess({"title": j.get("title"), "location": loc}, policy)["state"] == "reject":
+                    continue
+            elif location_filter and accept_locs is not None and reject_locs is not None:
                 if not _location_ok(loc, accept_locs, reject_locs):
                     continue
 
@@ -284,8 +296,14 @@ def fetch_details(employer: dict, jobs: list[dict]) -> list[dict]:
     for job in jobs:
         _fetch_one_detail(employer, job)
         completed += 1
+        from applypilot.jobgetter_router import enabled
+        if enabled():
+            time.sleep(0.5)
         if "detail_error" in job:
             errors += 1
+            if enabled() and any(k in job["detail_error"].lower() for k in ("429", "403", "too many requests", "forbidden")):
+                log.warning("Workday access restriction; stopping details for this employer/query")
+                return jobs[:completed]
 
         if completed % 20 == 0 or completed == len(jobs):
             elapsed = time.time() - t0
@@ -367,6 +385,12 @@ def _process_one(
         return {"employer": emp["name"], "query": search_text,
                 "found": 0, "new": 0, "existing": 0}
 
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        conn = get_connection()
+        existing = {row[0] for row in conn.execute("SELECT url FROM jobs UNION SELECT application_url FROM jobs")}
+        jobs = [j for j in jobs if f"{emp['base_url']}/{emp['site_id']}{j['external_path']}" not in existing]
+        jobs = jobs[:30]
     try:
         jobs = fetch_details(emp, jobs)
     except Exception as e:
@@ -376,8 +400,11 @@ def _process_one(
     new, existing = store_results(conn, jobs, employers)
     log.info("%s: %d new, %d already in DB", emp["name"], new, existing)
 
-    return {"employer": emp["name"], "query": search_text,
-            "found": len(jobs), "new": new, "existing": existing}
+    result = {"employer": emp["name"], "query": search_text,
+              "found": len(jobs), "new": new, "existing": existing}
+    if any(j.get("detail_error") for j in jobs):
+        result["error"] = "one or more detail requests failed"
+    return result
 
 
 # -- Main orchestrator -------------------------------------------------------
@@ -491,6 +518,11 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
         return {"found": 0, "new": 0, "existing": 0, "queries": 0}
 
     search_cfg = config.load_search_config()
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        opts = search_cfg.get("jobgetter", {})
+        keys = opts.get("workday_employers", ["fis", "mastercard", "paypal", "motorola", "thomson_reuters", "adobe", "servicenow", "cisco"])
+        employers = {k: employers[k] for k in dict.fromkeys(keys) if k in employers}
     queries_cfg = search_cfg.get("queries", [])
     accept_locs, reject_locs = _load_location_filter(search_cfg)
 
@@ -506,6 +538,9 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
         log.warning("No search queries configured in searches.yaml.")
         return {"found": 0, "new": 0, "existing": 0, "queries": 0}
 
+    if enabled():
+        queries = list(dict.fromkeys(queries))[:max(0, min(5, int(opts.get("max_workday_queries", 2))))]
+
     proxy = search_cfg.get("proxy")
     if proxy:
         setup_proxy(proxy)
@@ -517,6 +552,7 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
     grand_new = 0
     grand_existing = 0
     grand_found = 0
+    grand_errors = 0
 
     for i, query in enumerate(queries, 1):
         log.info("Query %d/%d: \"%s\"", i, len(queries), query)
@@ -531,12 +567,14 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
         grand_new += result["new"]
         grand_existing += result["existing"]
         grand_found += result["found"]
+        grand_errors += result.get("errors", 0)
 
     log.info("Workday crawl done: %d found, %d new, %d existing across %d queries x %d employers",
              grand_found, grand_new, grand_existing, len(queries), len(employers))
 
     return {
         "found": grand_found,
+        "errors": grand_errors,
         "new": grand_new,
         "existing": grand_existing,
         "queries": len(queries),

@@ -180,6 +180,8 @@ _ALL_COLUMNS: dict[str, str] = {
     "apply_duration_ms": "INTEGER",
     "apply_task_id": "TEXT",
     "verification_confidence": "TEXT",
+    "jobgetter_state": "TEXT",
+    "jobgetter_reason": "TEXT",
 }
 
 
@@ -307,6 +309,23 @@ def get_stats(conn: sqlite3.Connection | None = None) -> dict:
         "AND (cover_letter_path IS NULL OR cover_letter_path = '')"
     ).fetchone()[0]
 
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_triage import ACTIVE_SQL
+        stats["triage"] = [(row[0], row[1]) for row in conn.execute(
+            "SELECT COALESCE(jobgetter_state,'unreviewed'), COUNT(*) FROM jobs GROUP BY 1"
+        )]
+        stats["pending_detail"] = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE detail_scraped_at IS NULL AND " + ACTIVE_SQL
+        ).fetchone()[0]
+        stats["unscored"] = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE full_description IS NOT NULL AND fit_score IS NULL AND " + ACTIVE_SQL
+        ).fetchone()[0]
+        stats["untailored_eligible"] = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE fit_score >= 7 AND full_description IS NOT NULL "
+            "AND tailored_resume_path IS NULL AND " + ACTIVE_SQL
+        ).fetchone()[0]
+
     # Application stage
     stats["applied"] = conn.execute(
         "SELECT COUNT(*) FROM jobs WHERE applied_at IS NOT NULL"
@@ -409,6 +428,10 @@ def get_jobs_by_stage(conn: sqlite3.Connection | None = None,
     if min_score is not None and "fit_score" not in where and stage in ("scored", "tailored", "applied"):
         where += " AND fit_score >= ?"
         params.append(min_score)
+
+    if stage in ("pending_detail", "pending_score", "pending_tailor", "pending_apply"):
+        from applypilot.jobgetter_triage import active_condition
+        where += " AND " + active_condition()
 
     query = f"SELECT * FROM jobs WHERE {where} ORDER BY fit_score DESC NULLS LAST, discovered_at DESC"
     if limit > 0:
