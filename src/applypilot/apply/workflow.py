@@ -92,7 +92,7 @@ def refresh(conn, url, answer_data, client=None):
     own=client is None
     client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
     try:
-        live,_,_=current_posting(client,route,job)
+        live,_,_=current_posting(client,route,job,allow_title_change=True)
     finally:
         if own:
             client.close()
@@ -158,6 +158,10 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
             display("Stored fit assessment (not an eligibility guarantee):\n"+safe_display(job.get("score_reasoning")))
             display("Policy flags: "+safe_display("; ".join(decision["reasons"]) or "none"))
             display("Attachments: "+safe_display(", ".join(str(p) for k,p in bundle["paths"].items() if k.endswith(".pdf"))))
+            display("Approved resume text:")
+            display(safe_display(bundle["paths"]["resume.txt"].read_text(encoding="utf-8")))
+            display("Prepared cover letter:")
+            display(safe_display(bundle["paths"]["cover.txt"].read_text(encoding="utf-8")))
             display("Review all answers before authorizing their transmission:")
             for op in plan["operations"]:
                 display(safe_display(op["label"])+": "+safe_display(op.get("display",op["value"])))

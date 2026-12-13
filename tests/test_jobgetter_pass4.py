@@ -299,3 +299,22 @@ def test_browser_native_form_mocked_network(tmp_path):
         assert browser.post_count==0
         assert browser.submit(plan)
         assert browser.post_count==1
+
+
+def test_explicit_refresh_allows_changed_title_but_inspection_does_not(db, monkeypatch):
+    import applypilot.apply.safe_routes as safe
+    monkeypatch.setattr(safe,"load_policy",lambda:Policy())
+    insert(db)
+    def handler(req):
+        assert req.method=="GET"
+        return httpx.Response(200,json={"id":12345,"title":"Senior Software Developer",
+            "absolute_url":URL,"location":{"name":"Remote US"},"content":DESC})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError,match="title differs"):
+            current_posting(client,ROUTE,POST,Policy())
+        result=workflow.refresh(db,URL,ANSWERS,client)
+    assert result["status"]=="refreshed_rescore_required"
+    row=db.execute("SELECT title,fit_score FROM jobs WHERE url=?",(URL,)).fetchone()
+    assert tuple(row)==("Senior Software Developer",None)
+    old=json.loads(db.execute("SELECT snapshot FROM jobgetter_posting_history WHERE job_url=?",(URL,)).fetchone()[0])
+    assert old["title"]=="Software Developer" and old["fit_score"]==9

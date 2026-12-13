@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$DataDirectory,
     [Parameter(Mandatory=$true)][string]$Python,
+    [switch]$Console,
     [switch]$NoReview,
     [switch]$NoReport,
     [switch]$NoPause
@@ -22,6 +23,11 @@ try {
     $env:JOBGETTER_ROUTING = '1'
     # No automatic cloud key import, no transcript of personal answers.
     # Existing local .env and explicit cloud-summary approval retain their meaning.
+    if (-not $Console -and -not $NoReview -and -not $NoReport) {
+        Write-Host 'JobGetter3000 | Local graphical workspace'
+        & $pythonExe -m applypilot.jobgetter_gui
+        $exitCode = $LASTEXITCODE
+    } else {
     Write-Host 'JobGetter3000 | Daily search and preparation'
     & $pythonExe -m applypilot.jobgetter_daily run
     $exitCode = $LASTEXITCODE
@@ -37,6 +43,7 @@ try {
         }
     } else {
         Write-Warning 'Run did not complete. No stale report was opened. Inspect the console and saved history.'
+    }
     }
 } catch {
     Write-Host ('Launcher error: ' + $_.Exception.Message) -ForegroundColor Red

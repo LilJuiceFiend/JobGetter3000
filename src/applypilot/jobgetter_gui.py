@@ -1,0 +1,312 @@
+"""Private, loopback-only JobGetter GUI. No remote deployment or CORS."""
+from __future__ import annotations
+import argparse
+import hashlib
+import secrets
+import socket
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+import yaml
+
+from applypilot import operations, operations_budget as budget, operations_review as review
+from applypilot.apply import approved_answers, ledger, workflow
+from applypilot.config import load_env, load_profile, load_search_config, SEARCH_CONFIG_PATH, RESUME_PATH, RESUME_PDF_PATH
+from applypilot.jobgetter_router import enabled
+from applypilot.materials import root_path, latest_valid
+from applypilot.materials_claims import atomic_write, sha, snapshot, load_approval
+from applypilot.gui_controller import Controller, BusyError
+
+ASSETS=Path(__file__).parent/"gui_static"
+MAX_BODY=256_000
+
+
+def config_revision():
+    return sha(SEARCH_CONFIG_PATH.read_bytes() if SEARCH_CONFIG_PATH.exists() else b"")
+
+
+def save_settings(values,revision):
+    if config_revision()!=revision:
+        raise ValueError("Search configuration changed; reload settings")
+    if not isinstance(values,dict) or set(values)!=set(budget.DEFAULTS):
+        raise ValueError("Expected complete operating settings")
+    cfg=load_search_config() or {}
+    cfg.setdefault("jobgetter",{})["operations"]=values
+    budget.settings(cfg)
+    old=SEARCH_CONFIG_PATH.read_bytes() if SEARCH_CONFIG_PATH.exists() else None
+    # Preserve a content-addressed backup of the exact original YAML.
+    if old is not None:
+        atomic_write(operations.operation_root()/"config-backups"/(sha(old)+".yaml"),old)
+    if config_revision()!=revision:
+        raise ValueError("Search configuration changed; reload settings")
+    atomic_write(SEARCH_CONFIG_PATH,yaml.safe_dump(cfg,sort_keys=False,allow_unicode=True).encode("utf-8"))
+    return {"status":"saved"}
+
+
+def create_app(token,port,controller=None):
+    ctl=controller or Controller()
+    origin=f"http://127.0.0.1:{port}"
+    host=f"127.0.0.1:{port}"
+    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+    app.state.controller=ctl
+
+    @app.middleware("http")
+    async def guard(request:Request,call_next):
+        if request.headers.get("host")!=host:
+            return JSONResponse({"error":"Invalid local host"},status_code=403)
+        if request.url.path.startswith("/api/"):
+            supplied=request.headers.get("x-jobgetter-session","")
+            if not secrets.compare_digest(supplied.encode(),token.encode()):
+                return JSONResponse({"error":"Private session required"},status_code=401)
+            if request.method not in ("GET","HEAD"):
+                if request.headers.get("origin")!=origin or request.headers.get("sec-fetch-site") not in (None,"same-origin"):
+                    return JSONResponse({"error":"Invalid request origin"},status_code=403)
+                if request.headers.get("content-type","").split(";")[0]!="application/json":
+                    return JSONResponse({"error":"JSON required"},status_code=415)
+                try:
+                    size=int(request.headers.get("content-length","-1"))
+                except ValueError:
+                    size=-1
+                if not 0<=size<=MAX_BODY:
+                    return JSONResponse({"error":"Invalid body size"},status_code=413)
+        response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["Referrer-Policy"]="no-referrer"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        response.headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        return response
+
+    @app.exception_handler(BusyError)
+    async def busy_handler(req,exc):
+        return JSONResponse({"error":"Operation busy or review expired"},status_code=409)
+
+    @app.exception_handler(ValueError)
+    async def validation_handler(req,exc):
+        return JSONResponse({"error":"Invalid or stale input; refresh and review"},status_code=400)
+
+    @app.get("/")
+    def index():
+        return FileResponse(ASSETS/"index.html",media_type="text/html")
+
+    @app.get("/assets/app.js")
+    def javascript():
+        return FileResponse(ASSETS/"app.js",media_type="application/javascript")
+
+    @app.get("/assets/style.css")
+    def css():
+        return FileResponse(ASSETS/"style.css",media_type="text/css")
+
+    @app.get("/api/status")
+    def status():
+        return ctl.status()
+
+    @app.post("/api/refresh")
+    def refresh(body:dict):
+        ctl.start("refresh",ctl.refresh,refresh=False)
+        return {"status":"started"}
+
+    @app.post("/api/run")
+    def run(body:dict):
+        ctl.run_daily()
+        return {"status":"started"}
+
+    @app.post("/api/stop")
+    def stop(body:dict):
+        ctl.stop()
+        return {"status":"stop_requested"}
+
+    @app.post("/api/application")
+    def application(body:dict):
+        url=body.get("url")
+        if not isinstance(url,str) or not url or len(url)>4000 or type(body.get("submit")) is not bool:
+            raise ValueError()
+        ctl.application(url,body["submit"])
+        return {"status":"started"}
+
+    @app.post("/api/refresh-posting")
+    def refresh_posting(body:dict):
+        url=body.get("url")
+        if not isinstance(url,str) or not url or len(url)>4000 or body.get("confirmed") is not True:
+            raise ValueError()
+        def action(conn):
+            _,data=approved_answers.load(workflow.application_root())
+            return workflow.refresh(conn,url,data)
+        ctl.short_action("refresh_posting",action)
+        return {"status":"started"}
+
+    @app.post("/api/confirm")
+    def confirm(body:dict):
+        nonce,reply=body.get("id"),body.get("reply")
+        if not isinstance(nonce,str) or not isinstance(reply,str) or len(reply)>200:
+            raise ValueError()
+        ctl.respond(nonce,reply)
+        return {"status":"recorded"}
+
+    @app.post("/api/decision")
+    def decision(body:dict):
+        def action(conn):
+            review.decide(conn,body["url"],body["decision"],body.get("until"))
+            return {"status":"saved"}
+        ctl.short_action("decision",action)
+        return {"status":"started"}
+
+    @app.post("/api/manual")
+    def manual(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError()
+        def action(conn):
+            workflow.setup(conn)
+            job=workflow.job_for(conn,body["url"])
+            return {"status":"manual_applied","attempt_id":ledger.manual_applied(conn,job)}
+        ctl.short_action("manual",action)
+        return {"status":"started"}
+
+    @app.post("/api/reconcile")
+    def reconcile(body:dict):
+        if body.get("confirmed") is not True or body.get("outcome") not in ("applied","not-submitted"):
+            raise ValueError()
+        def action(conn):
+            ledger.initialize(conn)
+            ledger.transition(conn,body["id"],"manual_applied" if body["outcome"]=="applied" else "confirmed_not_submitted",
+                reason="user reconciled outcome",evidence="user_attestation")
+            return {"status":"reconciled"}
+        ctl.short_action("reconcile",action)
+        return {"status":"started"}
+
+    @app.post("/api/recover")
+    def recover(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError()
+        def action(conn):
+            ledger.initialize(conn)
+            return {"status":"recovered","count":ledger.recover(conn)}
+        ctl.short_action("recover",action)
+        return {"status":"started"}
+
+    @app.get("/api/settings")
+    def settings():
+        return {"values":budget.settings(),"revision":config_revision(),"maxima":budget.MAXIMA}
+
+    @app.post("/api/settings")
+    def settings_write(body:dict):
+        ctl.short_action("settings",lambda conn:save_settings(body["values"],body["revision"]))
+        return {"status":"started"}
+
+    @app.get("/api/answers")
+    def answer_data():
+        try:
+            ident,data=approved_answers.load(workflow.application_root())
+            return {"data":data,"approved":True,"id":ident}
+        except (OSError,ValueError,KeyError):
+            try:
+                return {"data":approved_answers.draft(load_profile()),"approved":False}
+            except FileNotFoundError:
+                return {"data":{"version":1,"facts":{},"approved_routes":[],"job_answers":{}},"approved":False}
+
+    @app.post("/api/answers")
+    def approve_answers(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError()
+        ctl.short_action("answers",lambda conn:{"status":"approved","id":approved_answers.approve(
+            workflow.application_root(),body["data"])})
+        return {"status":"started"}
+
+    @app.get("/api/source")
+    def source():
+        if not RESUME_PATH.is_file() or not RESUME_PDF_PATH.is_file():
+            return {"available":False}
+        text,pdf=RESUME_PATH.read_bytes(),RESUME_PDF_PATH.read_bytes()
+        if len(text)>100_000 or len(pdf)>20_000_000:
+            raise ValueError()
+        try:
+            ident,*_=load_approval(root_path())
+        except Exception:
+            ident=None
+        return {"available":True,"text":text.decode("utf-8-sig"),"text_hash":sha(text),
+                "pdf_hash":sha(pdf),"active_approval":ident}
+
+    @app.get("/api/source-pdf")
+    def source_pdf():
+        if not RESUME_PDF_PATH.is_file() or RESUME_PDF_PATH.stat().st_size>20_000_000:
+            raise HTTPException(404)
+        return Response(RESUME_PDF_PATH.read_bytes(),media_type="application/pdf",
+                        headers={"Content-Disposition":"attachment; filename=original-resume.pdf"})
+
+    @app.post("/api/source")
+    def approve_source(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError()
+        def action(conn):
+            if sha(RESUME_PATH.read_bytes())!=body["text_hash"] or sha(RESUME_PDF_PATH.read_bytes())!=body["pdf_hash"]:
+                raise ValueError("Source files changed")
+            ident=snapshot(root_path(),RESUME_PATH,RESUME_PDF_PATH,cover_style=body.get("style","direct"),
+                           expected_hashes=(body["text_hash"],body["pdf_hash"]))
+            return {"status":"approved","id":ident}
+        ctl.short_action("source",action)
+        return {"status":"started"}
+
+    @app.post("/api/job-detail")
+    def job_detail(body:dict):
+        # Read-only request; use independent connection and do not create
+        # arbitrary file paths from input.
+        from applypilot.database import get_connection
+        conn=get_connection()
+        job=workflow.job_for(conn,body["url"])
+        result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning")}
+        try:
+            bundle=latest_valid(conn,root_path(),job)
+            if bundle:
+                result["resume"]=bundle["paths"]["resume.txt"].read_text(encoding="utf-8")
+                result["cover"]=bundle["paths"]["cover.txt"].read_text(encoding="utf-8")
+        except Exception:
+            pass
+        return result
+
+    return app
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-browser",action="store_true")
+    args=parser.parse_args()
+    load_env()
+    if not enabled():
+        parser.error("Set JOBGETTER_ROUTING=1")
+    import uvicorn
+    token=secrets.token_urlsafe(32)
+    # Bind before selecting the port; no check-then-bind race.
+    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1",0))
+    sock.listen(128)
+    port=sock.getsockname()[1]
+    ctl=Controller()
+    app=create_app(token,port,ctl)
+    server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,access_log=False,
+        proxy_headers=False,server_header=False,log_level="warning"))
+    url=f"http://127.0.0.1:{port}/#session={token}"
+    def open_when_ready():
+        for _ in range(200):
+            if server.started:
+                if not args.no_browser:
+                    webbrowser.open(url)
+                return
+            time.sleep(.05)
+    print("JobGetter3000 local interface. Close this terminal to stop the server.")
+    print("Private launch URL (do not share): "+url)
+    threading.Thread(target=open_when_ready,daemon=True).start()
+    try:
+        server.run(sockets=[sock])
+    finally:
+        ctl.stop()
+        if ctl.thread:
+            ctl.thread.join()
+        sock.close()
+
+
+if __name__=="__main__":
+    main()

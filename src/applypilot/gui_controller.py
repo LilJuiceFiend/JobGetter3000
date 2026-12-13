@@ -1,0 +1,160 @@
+"""Local GUI task controller. One operation at a time; no unattended submission."""
+from __future__ import annotations
+import threading
+import secrets
+import time
+from copy import deepcopy
+
+from applypilot import operations, operations_budget as budget
+from applypilot.database import close_connection, init_db
+from applypilot.config import load_search_config
+from applypilot.apply import workflow
+
+
+class BusyError(RuntimeError):
+    pass
+
+
+class Controller:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.busy = False
+        self.kind = None
+        self.messages = []
+        self.result = None
+        self.review = None
+        self.reply = None
+        self.cancel = threading.Event()
+        self.answer_event = threading.Event()
+        self.cached = None
+        self.thread = None
+
+    def status(self):
+        with self.lock:
+            return deepcopy({"busy":self.busy,"kind":self.kind,"messages":self.messages,
+                "result":self.result,"review":self.review,"snapshot":self.cached,
+                "stop_requested":self.cancel.is_set()})
+
+    def note(self, message):
+        with self.lock:
+            self.messages = (self.messages + [str(message)[:500]])[-50:]
+
+    def refresh(self):
+        with budget.process_lock(operations.operation_root()/"operation.lock"):
+            conn=init_db()
+            budget.initialize(conn)
+            cfg=load_search_config()
+            report=operations.build_report(conn,"gui",budget.day(),"snapshot",{},cfg,budget.settings(cfg))
+            history=[dict(row) for row in conn.execute("""SELECT a.id,a.job_url,a.state,a.updated_at,a.evidence,j.title
+                FROM jobgetter_application_attempts a LEFT JOIN jobs j ON a.job_url=j.url
+                ORDER BY a.updated_at DESC LIMIT 500""")]
+            legacy=[dict(row) for row in conn.execute("""SELECT url,title,applied_at,verification_confidence
+                FROM jobs WHERE applied_at IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM jobgetter_application_attempts a WHERE a.job_url=jobs.url AND a.state IN ('submitted','manual_applied'))
+                ORDER BY applied_at DESC LIMIT 500""")]
+            decisions=[dict(row) for row in conn.execute("""SELECT d.job_url,d.decision,d.until_day,j.title
+                FROM jobgetter_review_decisions d LEFT JOIN jobs j ON d.job_url=j.url
+                ORDER BY d.changed_at DESC LIMIT 500""")]
+            runs=[dict(row) for row in conn.execute("""SELECT id,day,started,ended,state FROM jobgetter_operation_runs
+                ORDER BY started DESC LIMIT 30""")]
+            with self.lock:
+                self.cached={"report":report,"history":history,"legacy":legacy,"decisions":decisions,"runs":runs,
+                             "settings":budget.settings(cfg)}
+
+    def start(self, kind, work, refresh=True):
+        with self.lock:
+            if self.busy:
+                raise BusyError("An operation is already running")
+            self.busy=True
+            self.kind=kind
+            self.messages=[]
+            self.result=None
+            self.review=None
+            self.reply=None
+            self.cancel.clear()
+            self.answer_event.clear()
+            def execute():
+                try:
+                    result=work()
+                    with self.lock:
+                        self.result=result
+                except Exception as exc:
+                    with self.lock:
+                        self.result={"status":"review_required","reason":type(exc).__name__}
+                finally:
+                    # Private review contents are only in memory while awaiting confirmation.
+                    with self.lock:
+                        self.review=None
+                        self.reply=None
+                    if refresh:
+                        try:
+                            self.refresh()
+                        except Exception as exc:
+                            self.note("Dashboard refresh failed: "+type(exc).__name__)
+                    close_connection()
+                    with self.lock:
+                        self.busy=False
+            self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
+            self.thread.start()
+
+    def run_daily(self):
+        def work():
+            report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set)
+            return {"status":report["state"],"run_id":report["run_id"]}
+        self.start("daily",work)
+
+    def application(self,url,submit):
+        def work():
+            lines=[]
+            def display(text):
+                lines.append(str(text))
+            def confirm(prompt):
+                # Existing workflow has already displayed the live job and exact
+                # answers. Bind the reply to this one pending review.
+                with self.lock:
+                    if self.cancel.is_set():
+                        return ""
+                    nonce=secrets.token_urlsafe(24)
+                    self.review={"id":nonce,"lines":lines[:],"prompt":prompt,
+                                 "expires_at":time.time()+180}
+                self.answer_event.wait(180)
+                with self.lock:
+                    reply=self.reply if self.answer_event.is_set() and not self.cancel.is_set() else ""
+                    self.review=None
+                    self.reply=None
+                    lines.clear()
+                    return reply or ""
+            with budget.process_lock(operations.operation_root()/"operation.lock"):
+                conn=init_db()
+                if self.cancel.is_set():
+                    return {"status":"cancelled"}
+                return workflow.inspect_or_submit(conn,url,live_submit=submit,
+                    min_score=budget.settings()["min_score"],headless=True,confirm=confirm,display=display)
+        self.start("application_review" if submit else "inspection",work)
+
+    def respond(self,nonce,reply):
+        with self.lock:
+            if not self.review or self.review["id"]!=nonce or self.answer_event.is_set():
+                raise BusyError("Review is no longer pending")
+            if time.time()>=self.review["expires_at"]:
+                raise BusyError("Review expired")
+            self.reply=reply
+            self.answer_event.set()
+            self.review=None
+
+    def stop(self):
+        with self.lock:
+            if self.busy:
+                self.cancel.set()
+                # A submission already confirmed cannot be recalled. The ledger
+                # retains the result/uncertain hold.
+                if self.review:
+                    self.reply=""
+                    self.review=None
+                    self.answer_event.set()
+
+    def short_action(self,kind,action):
+        def work():
+            with budget.process_lock(operations.operation_root()/"operation.lock"):
+                return action(init_db())
+        self.start(kind,work)
