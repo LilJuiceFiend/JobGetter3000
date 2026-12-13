@@ -33,7 +33,7 @@ def main():
         parser.error("No enriched jobs available")
     policy = load_policy()
     summary = approved_summary()
-    resume = summary or RESUME_PATH.read_text(encoding="utf-8")
+    resume = RESUME_PATH.read_text(encoding="utf-8-sig")
     router = make_router()
     started = time.monotonic()
     counts = Counter()

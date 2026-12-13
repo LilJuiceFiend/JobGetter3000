@@ -30,7 +30,7 @@ def normalize_dice(data):
             loc += " Remote"
         yield {"url": item.get("detailsPageUrl"), "title": item.get("title"),
                "location": loc.strip(), "salary": item.get("salary"),
-               "full_description": plain(item.get("summary")), "site": "dice",
+               "full_description": plain(item.get("summary")), "description_is_excerpt": True, "site": "dice",
                "listing_only": True}
 
 
@@ -105,6 +105,7 @@ def normalize_feed(provider, data):
             yield {"url": item.get("url"), "title": item.get("jobTitle"),
                    "location": (item.get("jobGeo") or "") + " Remote",
                    "salary": None, "full_description": plain(item.get("jobDescription") or item.get("jobExcerpt")),
+                   "description_is_excerpt": not bool(item.get("jobDescription")),
                    "site": provider, "listing_only": True}
     elif provider == "usajobs":
         for item in data["SearchResult"]["SearchResultItems"]:
@@ -124,7 +125,7 @@ def normalize_feed(provider, data):
                    "location": (item.get("location") or {}).get("display_name"),
                    # The API includes model-estimated salaries; never hard-filter by these.
                    "salary": None, "full_description": plain(item.get("description")),
-                   "site": provider, "listing_only": True}
+                   "description_is_excerpt": True, "site": provider, "listing_only": True}
     else:
         raise ValueError("Unknown board feed")
 

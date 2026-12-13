@@ -165,3 +165,17 @@ def test_scheduler_reports_attempts_and_stops_provider(db,monkeypatch):
     assert report["attempted"]==report["succeeded"]+report["errors"]
     assert second["board_attempts"]==0
     assert db.execute("SELECT COUNT(*) FROM discovery_runs").fetchone()[0]==2
+
+
+def test_long_excerpt_is_not_score_ready_and_can_be_upgraded(db):
+    from applypilot.discovery.public_ats import store_feed
+    item={"url":"https://example.com/job/123","title":"Software Engineer","location":"Remote US",
+          "full_description":"C# developer summary. "*100,"site":"dice","listing_only":True,
+          "description_is_excerpt":True}
+    assert store_feed(db,[item],Policy())["new"]==1
+    row=db.execute("SELECT description,full_description,detail_error FROM jobs").fetchone()
+    assert row[0] and row[1] is None and row[2]
+    assert store_feed(db,[item],Policy())["existing"]==1
+    assert db.execute("SELECT full_description FROM jobs").fetchone()[0] is None
+    assert store_feed(db,[{**item,"description_is_excerpt":False}],Policy())["existing"]==1
+    assert db.execute("SELECT full_description FROM jobs").fetchone()[0]==item["full_description"]
