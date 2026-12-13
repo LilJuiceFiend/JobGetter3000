@@ -136,6 +136,9 @@ def generate_cover_letter(
     Returns:
         The cover letter text (best attempt even if validation failed).
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        raise RuntimeError("Free-form cover generation disabled in JobGetter mode")
     job_text = (
         f"TITLE: {job['title']}\n"
         f"COMPANY: {job['site']}\n"
@@ -197,6 +200,11 @@ def run_cover_letters(min_score: int = 7, limit: int = 20,
     Returns:
         {"generated": int, "errors": int, "elapsed": float}
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.materials import run_materials
+        result = run_materials(min_score, limit)
+        return {"generated": result["approved"], "errors": result["errors"], "elapsed": result["elapsed"]}
     profile = load_profile()
     resume_text = RESUME_PATH.read_text(encoding="utf-8")
     conn = get_connection()
