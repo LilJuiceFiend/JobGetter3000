@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 
 from applypilot.apply import approved_answers as answers, ledger
-from applypilot.apply.safe_routes import approved_route, current_posting, application_keys
+from applypilot.apply.safe_routes import approved_route, current_posting, application_keys, route_for
 from applypilot.apply.native_browser import NativeBrowser, build_plan
 from applypilot.jobgetter_policy import assess, load_policy
 from applypilot.materials import (root_path, initialize as initialize_materials, latest_valid,
@@ -88,7 +88,13 @@ def refresh(conn, url, answer_data, client=None):
     job=job_for(conn,url)
     if job.get("applied_at") or job.get("apply_status") not in (None,"failed") or ledger.find_conflict(conn,job):
         raise ValueError("Cannot refresh an application with protected history")
-    route=approved_route(job,answer_data["approved_routes"])
+    # Public posting refresh is independent of permission to submit.
+    routes=[r for field in ("url","application_url") if (r:=route_for(job.get(field)))]
+    if not routes or len({r.key for r in routes})!=1:
+        raise ValueError("No unambiguous supported posting identity")
+    route=routes[0]
+    if job.get("application_url") and not route_for(job["application_url"]):
+        raise ValueError("External application destination requires manual review")
     own=client is None
     client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
     try:

@@ -134,8 +134,8 @@ def create_app(token,port,controller=None):
         if not isinstance(url,str) or not url or len(url)>4000 or body.get("confirmed") is not True:
             raise ValueError()
         def action(conn):
-            _,data=approved_answers.load(workflow.application_root())
-            return workflow.refresh(conn,url,data)
+            # Refresh is a public GET, not authorization to fill or submit.
+            return workflow.refresh(conn,url,{})
         ctl.short_action("refresh_posting",action)
         return {"status":"started"}
 
@@ -269,7 +269,7 @@ def create_app(token,port,controller=None):
         from applypilot.database import get_connection
         conn=get_connection()
         job=workflow.job_for(conn,body["url"])
-        result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning")}
+        result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning","description")}
         try:
             bundle=latest_valid(conn,root_path(),job)
             if bundle:

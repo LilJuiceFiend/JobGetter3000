@@ -168,3 +168,18 @@ def test_preference_feedback_is_bounded_local_and_reversible(tmp_path):
         assert not preferences.load(conn)[0]
     finally:
         close_connection(path)
+
+
+def test_daily_material_budget_follows_preference_without_changing_fit(db,approved,tmp_path,monkeypatch):
+    from applypilot import preferences
+    from applypilot.materials import posting_hash,run_materials
+    first={**POST,"url":"https://example.invalid/job/first","application_url":None,"fit_score":9}
+    second={**POST,"url":"https://example.invalid/job/second","application_url":None,"fit_score":8}
+    insert(db,first)
+    insert(db,second)
+    actual=dict(db.execute("SELECT * FROM jobs WHERE url=?",(second["url"],)).fetchone())
+    preferences.record(db,actual,"excellent","",posting_hash(actual))
+    result=run_materials(8,1,db,approved[0],make_pdf,job_filter=lambda job:True)
+    assert result["approved"]==1
+    assert db.execute("SELECT job_url FROM jobgetter_materials").fetchone()[0]==second["url"]
+    assert db.execute("SELECT fit_score FROM jobs WHERE url=?",(second["url"],)).fetchone()[0]==8
