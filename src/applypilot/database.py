@@ -180,6 +180,8 @@ _ALL_COLUMNS: dict[str, str] = {
     "apply_duration_ms": "INTEGER",
     "apply_task_id": "TEXT",
     "verification_confidence": "TEXT",
+    "jobgetter_state": "TEXT",
+    "jobgetter_reason": "TEXT",
 }
 
 
@@ -409,6 +411,10 @@ def get_jobs_by_stage(conn: sqlite3.Connection | None = None,
     if min_score is not None and "fit_score" not in where and stage in ("scored", "tailored", "applied"):
         where += " AND fit_score >= ?"
         params.append(min_score)
+
+    if stage in ("pending_detail", "pending_score", "pending_tailor", "pending_apply"):
+        from applypilot.jobgetter_triage import active_condition
+        where += " AND " + active_condition()
 
     query = f"SELECT * FROM jobs WHERE {where} ORDER BY fit_score DESC NULLS LAST, discovered_at DESC"
     if limit > 0:
