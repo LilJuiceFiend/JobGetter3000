@@ -1,0 +1,31 @@
+name: JobGetter Windows migration regression
+on:
+  pull_request:
+  push:
+    branches: ['chatgpt/pass-6.5-windows-acceptance']
+permissions:
+  contents: read
+jobs:
+  migration:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[dev,gui]'
+      - run: python -m compileall -q scripts/migrate_jobgetter_pass65.py scripts/launch_jobgetter_pass65.py
+      - run: python -m pytest tests/test_jobgetter_pass65.py -q
+      - name: Parse PowerShell deployment scripts
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          foreach ($file in @('scripts/Install-JobGetterPass65.ps1','scripts/Start-JobGetterPass65.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | Out-String | Write-Host; throw 'Invalid PowerShell syntax' }
+          }
