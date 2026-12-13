@@ -123,11 +123,13 @@ def valid_pdf(data):
     return extracted, len(reader.pages)
 
 
-def snapshot(root, text_path, pdf_path, claims_path=None, cover_style=None):
+def snapshot(root, text_path, pdf_path, claims_path=None, cover_style=None, expected_hashes=None):
     """Only invoked by the explicit local approval command."""
     text_bytes = Path(text_path).read_bytes()
     text = text_bytes.decode("utf-8-sig")
     pdf = Path(pdf_path).read_bytes()
+    if expected_hashes is not None and (sha(text_bytes), sha(pdf)) != tuple(expected_hashes):
+        raise ValueError("Source files changed after review")
     if not text.strip() or len(text_bytes)>100_000 or len(pdf)>20_000_000:
         raise ValueError("Missing or unusually large resume source")
     valid_pdf(pdf)
