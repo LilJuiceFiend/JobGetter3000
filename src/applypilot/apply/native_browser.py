@@ -5,7 +5,7 @@ solvers, or direct submission API. Unsupported forms go to human review.
 """
 from __future__ import annotations
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from applypilot.apply.approved_answers import answer, label_key, NEVER
 from applypilot.apply.safe_routes import exact_form_action, same_origin, route_for
@@ -93,13 +93,13 @@ def build_plan(snapshot, route, answers, bundle):
             continue
         if t in ("button","reset"):
             continue
-        if not label or not key or key in labels_seen:
+        if not label or not key or not field["name"] or key in labels_seen:
             blockers.append("Unlabeled or duplicate field requires review")
             continue
         labels_seen.add(key)
         required=field["required"] or "*" in label or bool(re.search(r"\brequired\b",label,re.I))
         optional=bool(re.search(r"\boptional\b",label,re.I)) and not required
-        if NEVER.search(label):
+        if NEVER.search(label) or NEVER.search(re.sub(r"[_-]+"," ",field["name"])):
             # No automated sensitive disclosures, consent, signature or legal attestations.
             # Optional EEO remains empty, never preselected on the candidate's behalf.
             if required or field["checked"] or (field["value"] and t not in ("radio","checkbox")) or not optional:
@@ -112,12 +112,13 @@ def build_plan(snapshot, route, answers, bundle):
             file=None
             if key in ("resume","resume cv","cv","upload resume","upload cv"):
                 file="resume.pdf"
-                resume_found=True
+
             elif key in ("cover letter","upload cover letter"):
                 file="cover.pdf"
             if file and file in bundle["paths"] and (not field["accept"] or
                 re.search(r"(?:\.pdf|application/pdf|\*/\*)",field["accept"],re.I)):
                 operations.append({"index":field["index"],"label":label,"kind":"file","value":file})
+                resume_found = resume_found or file == "resume.pdf"
             elif not optional:
                 blockers.append("No verified supported upload: "+label)
             continue
@@ -152,6 +153,14 @@ def build_plan(snapshot, route, answers, bundle):
     return {"blockers":blockers,"operations":operations,"form":form["index"],
             "submit":submit[0] if len(submit)==1 else None,"action":form["action"],
             "fingerprint":sha(canonical(form))}
+
+
+def confirmation_url(url, route):
+    if not same_origin(url,route):
+        return False
+    path=urlsplit(url).path.rstrip("/")
+    base=urlsplit(route.posting_url).path.rstrip("/")
+    return path in {base,base+"/apply",base+"/thanks",base+"/thank-you",base+"/confirmation",base+"/apply/thanks",base+"/apply/confirmation"}
 
 
 def confirmation(snapshot):
@@ -222,7 +231,7 @@ class NativeBrowser:
                 self.post_status=response.status
             if 300<=response.status<400:
                 dest=urljoin(url,response.headers.get("location",""))
-                if not same_origin(dest,self.route) or (is_post and response.status not in (302,303)):
+                if not same_origin(dest,self.route) or (is_post and (response.status not in (302,303) or not confirmation_url(dest,self.route))):
                     routed.abort()
                     return
             routed.fulfill(response=response)
@@ -284,6 +293,6 @@ class NativeBrowser:
             self.page.wait_for_load_state("domcontentloaded",timeout=20000)
             return (self.post_count==1 and self.post_status is not None and
                     (200<=self.post_status<300 or self.post_status in (302,303)) and
-                    same_origin(self.page.url,self.route) and confirmation(self.snapshot()))
+                    confirmation_url(self.page.url,self.route) and confirmation(self.snapshot()))
         finally:
             self.allow_post=False
