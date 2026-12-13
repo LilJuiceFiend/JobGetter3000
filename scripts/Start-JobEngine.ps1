@@ -1,0 +1,73 @@
+[CmdletBinding()]
+param([switch]$LocalOnly,[switch]$Benchmark,[switch]$ConfigureCloud,[switch]$CloudProbe,[switch]$NoPause)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Join-Path $PSScriptRoot 'deployment'
+$data = Join-Path $root 'data'
+$receipt = Join-Path $root 'deployment.json'
+$lock = $null
+$code = 1
+try {
+    if (-not (Test-Path -LiteralPath $receipt -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $data 'applypilot.db') -PathType Leaf)) {
+        throw 'Run Install-JobEngine.ps1 first.'
+    }
+    $lock = [IO.File]::Open((Join-Path $root 'launcher.lock'),'OpenOrCreate','ReadWrite','None')
+    $settings = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+    if ($settings.PSObject.Properties.Name -notcontains 'release' -or
+        $settings.release -notmatch '^releases\\[a-f0-9]{12}-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$') {
+        throw 'Run the latest Install-JobEngine.ps1 to prepare the permanent launcher.'
+    }
+    $release = Join-Path $root $settings.release
+    $exe = Join-Path $release 'venv\Scripts\python.exe'
+    $bootstrap = Join-Path $release 'launch.py'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-Path -LiteralPath $bootstrap -PathType Leaf)) {
+        throw 'Installed runtime incomplete. Do not delete data; inspect the installation.'
+    }
+    $models = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10
+    if (-not @($models.models | Where-Object { $_.name -ceq $settings.model }).Count) {
+        throw 'Configured local fallback unavailable. Start Ollama and check ollama list.'
+    }
+    Set-Location -LiteralPath $root
+    $env:APPLYPILOT_DIR = $data
+    $env:JOBGETTER_ROUTING = '1'
+    $env:JOBGETTER_LOCAL_URL = 'http://127.0.0.1:11434/v1'
+    $env:JOBGETTER_LOCAL_MODEL = $settings.model
+    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'browsers'
+    Write-Host ('JobGetter3000 | '+$settings.commit.Substring(0,12))
+    $config = Join-Path $data 'cloud-config.json'
+    $summary = Join-Path $data 'cloud-summary.txt'
+    if ($ConfigureCloud) {
+        & $exe -I $bootstrap configure (Join-Path $root 'backups')
+        $code = $LASTEXITCODE
+    } elseif ($CloudProbe) {
+        & $exe -I $bootstrap probe
+        $code = $LASTEXITCODE
+    } elseif ($Benchmark) {
+        & $exe -I $bootstrap local applypilot.jobgetter_benchmark --db (Join-Path $root 'backups\sqlite\applypilot.db') --limit 20
+        $code = $LASTEXITCODE
+    } elseif ($LocalOnly) {
+        & $exe -I $bootstrap local applypilot.jobgetter_gui
+        $code = $LASTEXITCODE
+    } else {
+        if (-not (Test-Path -LiteralPath $config) -and -not (Test-Path -LiteralPath $summary)) {
+            Write-Host 'One-time cloud configuration. Review the exact anonymous summary before approval.'
+            $oldSummary = Join-Path $root 'backups\raw\cloud-summary.txt'
+            if (Test-Path -LiteralPath $oldSummary -PathType Leaf) {
+                Write-Host "Existing summary available at: $oldSummary"
+            }
+            & $exe -I $bootstrap configure (Join-Path $root 'backups')
+            if ($LASTEXITCODE -ne 0) { throw 'Cloud configuration incomplete.' }
+            & $exe -I $bootstrap probe
+            if ($LASTEXITCODE -ne 0) { throw 'Cloud response not confirmed. Retry with -CloudProbe after checking credentials and quotas.' }
+        }
+        & $exe -I $bootstrap cloud applypilot.jobgetter_gui
+        $code = $LASTEXITCODE
+    }
+} catch {
+    Write-Host ('JobGetter3000: '+$_.Exception.Message) -ForegroundColor Red
+} finally {
+    if ($null -ne $lock) { $lock.Dispose() }
+    if (-not $NoPause) { [void](Read-Host 'Press Enter to close') }
+}
+exit $code
