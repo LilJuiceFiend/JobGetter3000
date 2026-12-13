@@ -137,3 +137,34 @@ def test_enrichment_does_not_charge_for_already_scored_incomplete_job(db,monkeyp
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         result=e.enrich(db,1,client,lambda _:None)
     assert result["attempted"]==0 and calls==[]
+
+
+def test_preference_feedback_is_bounded_local_and_reversible(tmp_path):
+    from applypilot.database import init_db,close_connection
+    from applypilot import preferences
+    from applypilot.materials import posting_hash
+    path=tmp_path/"feedback.db"
+    conn=init_db(path)
+    try:
+        for i,title in enumerate(("C# API Engineer","C# API Developer","C# API Specialist","DevOps Engineer")):
+            conn.execute("INSERT INTO jobs(url,title,site,fit_score,full_description) VALUES(?,?,?,?,?)",
+                         (f"https://example.invalid/job/{i}",title,"fixture",8,"Original description"))
+        conn.commit()
+        jobs=[dict(r) for r in conn.execute("SELECT * FROM jobs ORDER BY url")]
+        for j in jobs[:2]:
+            preferences.record(conn,j,"excellent","Local note",posting_hash(j))
+        model=preferences.load(conn)
+        assert preferences.rank(jobs[0],model)["adjustment"]==2
+        assert 0<preferences.rank(jobs[2],model)["adjustment"]<=1.5
+        assert preferences.rank(jobs[3],model)["adjustment"]==0
+        assert all(r[0]==8 for r in conn.execute("SELECT fit_score FROM jobs"))
+        import pytest
+        with pytest.raises(ValueError):
+            preferences.record(conn,jobs[0],"poor","", "stale")
+        preferences.record(conn,jobs[0],"clear","",posting_hash(jobs[0]))
+        assert preferences.rank(jobs[2],preferences.load(conn))["adjustment"]==0
+        conn.execute("UPDATE jobs SET full_description='Changed' WHERE url=?",(jobs[1]["url"],))
+        conn.commit()
+        assert not preferences.load(conn)[0]
+    finally:
+        close_connection(path)

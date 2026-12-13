@@ -9,6 +9,7 @@ from applypilot.apply.safe_routes import https_parts,route_for
 from applypilot.materials import eligible_jobs,latest_valid,posting_hash,root_path
 from applypilot.materials_claims import atomic_write
 from applypilot.operations_budget import stamp,day
+from applypilot import preferences
 
 
 def initialize(conn):
@@ -47,7 +48,11 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
             "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0}
-    for job in eligible_jobs(conn,min_score):
+    model=preferences.load(conn)
+    # Only reorder jobs already eligible under existing hard gates and fit threshold.
+    ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score)]
+    ranked.sort(key=lambda pair: -pair[1]["priority"])
+    for job,preference in ranked:
         counts["eligible"]+=1
         if ledger.find_conflict(conn,job):
             counts["held"]+=1
@@ -86,14 +91,16 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "title":job.get("title"),"site":job.get("site"),
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
-                           "bundle_id":bundle["bundle_id"] if bundle else None})
+                           "bundle_id":bundle["bundle_id"] if bundle else None,
+                           "posting_hash":posting_hash(job),"preference":preference})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
     missing_count=conn.execute("SELECT COUNT(*) FROM jobs WHERE "+incomplete_where).fetchone()[0]
     incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location FROM jobs WHERE "+
                  incomplete_where+" ORDER BY discovered_at DESC,url LIMIT ?",(min(20,limit),))]
     return {"counts":counts,"jobs":result,"shown":len(result),
-            "incomplete_count":missing_count,"incomplete_sample":incomplete}
+            "incomplete_count":missing_count,"incomplete_sample":incomplete,
+            "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
 
 def report_html(report):
