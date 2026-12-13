@@ -59,7 +59,7 @@ def _parse_score_response(response: str) -> dict:
         if line.startswith("SCORE:"):
             try:
                 score = int(re.search(r"\d+", line).group())
-                score = max(1, min(10, score))
+                score = score if 1 <= score <= 10 else 0
             except (AttributeError, ValueError):
                 score = 0
         elif line.startswith("KEYWORDS:"):
