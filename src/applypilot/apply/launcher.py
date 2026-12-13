@@ -99,6 +99,9 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
     Returns:
         Job dict or None if the queue is empty.
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        raise RuntimeError("Legacy application acquisition disabled in JobGetter mode pending Pass 4")
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
