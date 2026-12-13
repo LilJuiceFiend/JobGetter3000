@@ -85,7 +85,7 @@ def verify_schema_upgrade(baseline, working):
         with closing(sqlite3.connect(working.as_uri() + "?mode=ro", uri=True)) as new:
             check(new)
             for (table,) in old.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-                columns = [row[1] for row in old.execute("SELECT name, name FROM pragma_table_info(?)", (table,))]
+                columns = [row[0] for row in old.execute("SELECT name FROM pragma_table_info(?)", (table,))]
                 if columns and rows(old, table, columns) != rows(new, table, columns):
                     raise ValueError("Existing table content changed during migration: " + table)
 
@@ -122,7 +122,8 @@ def migrate(source, data, backup, initialize=True):
         if p.name in excluded or p.name == ".env" or p.name.startswith(".env."):
             continue
         if p.is_dir():
-            shutil.copytree(p, staging / p.name, copy_function=shutil.copyfile)
+            shutil.copytree(p, staging / p.name, copy_function=shutil.copyfile,
+                            ignore=lambda _, names: [n for n in names if n == ".env" or n.startswith(".env.")])
         else:
             shutil.copyfile(p, staging / p.name)
     # Normalize all recognized database files, including quota and ledger stores.
