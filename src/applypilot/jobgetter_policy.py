@@ -71,7 +71,12 @@ def canonical_url(url):
         query = urlencode(sorted((k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
                                  if k.lower() not in TRACKING))
         path = p.path.rstrip("/") or "/"
-        return urlunsplit((p.scheme.lower(), p.netloc.lower(), path, query, p.fragment))
+        host = p.netloc.lower()
+        if host in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+            host = "job-boards.greenhouse.io"
+        if host in ("jobs.lever.co", "jobs.eu.lever.co") and re.search(r"/[0-9a-f-]{36}/apply$", path, re.I):
+            path = path[:-6]
+        return urlunsplit((p.scheme.lower(), host, path, query, p.fragment))
     except ValueError:
         return None
 
@@ -88,7 +93,7 @@ def identity_keys(job):
             continue
         p = urlsplit(key)
         # Shared career pages or generic application links are not identities.
-        if (re.search(r"/(?:job|jobs|posting|postings|position)/[^/]+", p.path, re.I)
+        if (re.search(r"/(?:job|jobs|posting|postings|position)/[^/]*[0-9][^/]*", p.path, re.I)
                 or re.search(r"(?:^|&)(?:jk|gh_jid|jobId|job_id|requisitionId)=[^&]+", p.query, re.I)
                 or re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", p.path, re.I)):
             keys.add(key)
@@ -121,7 +126,7 @@ def salary_band(value):
 def location_rating(location, policy):
     """Return (0..10, hard rejection reason or None, review reason or None)."""
     loc = str(location or "").strip()
-    if not loc:
+    if not loc or loc.lower() in ("nan", "none", "<na>", "n/a", "unknown"):
         return 5, None, "location unspecified"
     if policy.require_us_remote and policy.country.lower() in ("usa", "us", "united states"):
         foreign = FOREIGN.search(loc)
@@ -142,6 +147,8 @@ def location_rating(location, policy):
             return 9, None, None
         if parts and re.search(r"(?<!\w)" + re.escape(parts[0]) + r"(?!\w)", loc, re.I):
             return 7, None, "confirm local state"
+    if policy.local_places and re.search(r"\b(?:on-site|onsite|in-office|hybrid)\b", loc, re.I):
+        return 3, None, "explicit office arrangement outside configured locations; verify before applying"
     # Board location often lists HQ rather than remote eligibility.
     return 5, None, "confirm work arrangement/location"
 
@@ -166,6 +173,8 @@ def salary_rating(value, policy):
 def assess(job, policy):
     """Return reject/keep/review, explicit reason list and deterministic ratings."""
     title = str(job.get("title") or "")
+    if title.lower() in ("nan", "none", "<na>"):
+        title = ""
     loc, loc_reject, loc_review = location_rating(job.get("location"), policy)
     pay, pay_reject, pay_review = salary_rating(job.get("salary"), policy)
     rejected = [r for r in (loc_reject, pay_reject) if r]
