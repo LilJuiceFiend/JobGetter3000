@@ -24,16 +24,29 @@ def review_console():
         print("\nJobGetter3000 review queue (no automatic submissions)")
         for i,j in enumerate(queue["jobs"],1):
             print(f"{i:3}. [{j['score']}] {safe_display(j['title'])} | {safe_display(j['site'])} | {safe_display(j['state'])}")
-        print("Enter item number, or Q to quit. Unresolved attempts: "+str(len(ledger.report(conn)["unresolved"])))
+        holds=ledger.report(conn)["unresolved"]
+        print("Enter item number, H for unresolved attempts, or Q to quit. Unresolved attempts: "+str(len(holds)))
         pick=input("> ").strip()
         if pick.casefold()=="q" or not pick:
             return 0
+        if pick.casefold()=="h":
+            for item in holds:
+                print(item["id"]+" | "+item["state"]+" | "+safe_display(item["job_url"]))
+            ident=input("Attempt ID to reconcile (blank to return): ").strip()
+            selected=next((item for item in holds if item["id"]==ident),None)
+            if selected and selected["state"] in ("uncertain","reserved_recovered"):
+                outcome=input("After checking actual employer receipt, type applied or not-submitted: ").strip()
+                if outcome in ("applied","not-submitted") and input("Confirm actual outcome (YES): ").strip()=="YES":
+                    apply_command(["reconcile",ident,"--outcome",outcome,"--confirm"])
+            elif selected:
+                print("Interrupted reservations require explicit recovery after all other processes stop.")
+            continue
         if not pick.isdigit() or not 1<=int(pick)<=len(queue["jobs"]):
             continue
         item=queue["jobs"][int(pick)-1]
         print(safe_display(item["title"])+" | "+safe_display(item["location"])+" | "+safe_display(item["salary"] or "salary not disclosed"))
         print(safe_display(item["reason"]))
-        print("I inspect | S review and submit | O open posting manually | D dismiss | L defer | B back")
+        print("I inspect | S review and submit | O open posting manually | M record manual application | D dismiss | L defer | B back")
         action=input("> ").strip().casefold()
         if action in ("i","s"):
             apply_command(["inspect" if action=="i" else "submit","--url",item["url"],"--min-score",str(opts["min_score"])])
@@ -41,6 +54,9 @@ def review_console():
             url=item.get("application_url") or item["url"]
             if https_parts(url):
                 webbrowser.open(url)
+        elif action=="m":
+            if input("Type YES only if you actually submitted this application: ").strip()=="YES":
+                apply_command(["record-manual","--url",item["url"],"--confirm"])
         elif action in ("d","l"):
             until=input("Defer until YYYY-MM-DD: ").strip() if action=="l" else None
             if input("Confirm this local queue decision (YES): ").strip()=="YES":
