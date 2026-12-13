@@ -103,8 +103,8 @@ def cover_text(job, library):
                 "a conversation about the role and how my experience could help your team.\n\n"
                 "Thank you for your time.\n", [])
     # Preserve source wording exactly, without inventing a company-specific motivation.
-    letter = (greeting + "I'd like to be considered for this position. Here are a couple of examples "
-              "of my work that may be relevant:\n\n" +
+    intro = "Here is an example of my work that may be relevant:" if len(chosen)==1 else "Here are a couple of examples of my work that may be relevant:"
+    letter = (greeting + "I'd like to be considered for this position. " + intro + "\n\n" +
               "\n".join("- " + claim for _, claim in chosen) +
               "\n\nI'd be happy to talk through my experience and learn more about the role.\n\n"
               "Thank you for your time.\n")
