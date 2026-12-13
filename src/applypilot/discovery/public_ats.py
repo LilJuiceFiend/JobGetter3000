@@ -82,9 +82,10 @@ def store_feed(conn, jobs, policy):
     stats = {"new": 0, "existing": 0, "filtered": 0}
     conn.execute("BEGIN IMMEDIATE")
     try:
-        keys = set()
+        keys = {}
         for row in conn.execute("SELECT url, application_url FROM jobs"):
-            keys.update(identity_keys(dict(row)))
+            for key in identity_keys(dict(row)):
+                keys.setdefault(key, row["url"])
         for job in jobs:
             if not job.get("title") or not ROLE.search(job["title"]) or assess(job, policy)["state"] == "reject":
                 stats["filtered"] += 1
@@ -94,10 +95,18 @@ def store_feed(conn, jobs, policy):
                 stats["filtered"] += 1
                 continue
             identities = identity_keys(job)
-            if identities & keys:
+            desc = job.get("full_description") or ""
+            matches = {keys[key] for key in identities if key in keys}
+            if matches:
+                if len(matches) == 1 and len(desc) > 200:
+                    conn.execute("""UPDATE jobs SET full_description=?, description=?,
+                        detail_scraped_at=?, detail_error=NULL
+                        WHERE url=? AND COALESCE(full_description,'')=''
+                        AND applied_at IS NULL AND apply_status IS NULL
+                        AND fit_score IS NULL AND tailored_resume_path IS NULL""",
+                        (desc, desc[:500], now, next(iter(matches))))
                 stats["existing"] += 1
                 continue
-            desc = job.get("full_description") or ""
             app = job.get("application_url") or url
             if not canonical_url(app):
                 app = url
@@ -108,7 +117,8 @@ def store_feed(conn, jobs, policy):
                  job["site"], "public_ats", now, desc if len(desc) > 200 else None,
                  app, now if len(desc) > 200 or job.get("listing_only") else None,
                  "source listing only; verify full posting manually" if job.get("listing_only") and len(desc) <= 200 else None))
-            keys.update(identities)
+            for key in identities:
+                keys[key] = url
             stats["new"] += 1
         conn.commit()
     except BaseException:
