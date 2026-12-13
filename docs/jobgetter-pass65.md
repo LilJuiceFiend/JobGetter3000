@@ -24,10 +24,10 @@ closed. Ensure sufficient free disk space for a raw copy, standalone SQLite
 backups, working data, separate Python environment and optional browser.
 Use local non-synced storage. Do not use a junction or symlink for these paths.
 
-From PowerShell (review the PR first; use the reviewed branch or exact commit):
+Use the existing C:\JobGetter3000 checkout if it is already Git-managed and clean; fetch the reviewed branch without overwriting local changes. Otherwise clone into C:\JobGetter3000\source. Do not create another top-level directory. From PowerShell (review the PR first):
 
-    git clone --branch chatgpt/pass-6.5-windows-acceptance https://github.com/LilJuiceFiend/JobGetter3000.git C:\JobGetter3000-pass65
-    Set-Location C:\JobGetter3000-pass65
+    git clone --branch chatgpt/pass-6.5-windows-acceptance https://github.com/LilJuiceFiend/JobGetter3000.git C:\JobGetter3000\source
+    Set-Location C:\JobGetter3000\source
     ollama list
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install-JobGetterPass65.ps1 -ConfirmLegacyClosed
 
@@ -43,12 +43,15 @@ for ordinary manual browser use. The installer creates a distinct
 desktop shortcut. It does not start a search, start a submission,
 change startup settings, pull a model, or overwrite any old files.
 
-Runtime: %LOCALAPPDATA%\JobEngine-pass65
-Working data: runtime\data
-Raw snapshot: runtime\backup\raw
-Standalone SQLite snapshots: runtime\backup\sqlite
-Dependency receipt: runtime\installed-packages.txt
-Deployment receipt: runtime\deployment.json
+Deployment: C:\JobGetter3000\deployment
+Python: deployment\runtime
+Working data: deployment\data
+Raw snapshot: deployment\backups\raw
+Standalone SQLite snapshots: deployment\backups\sqlite
+Dependency receipt: deployment\installed-packages.txt
+Deployment receipt: deployment\deployment.json
+
+If the root is a Git checkout, the installer requires the deployment directory to be ignored by it. The revised branch adds root-level exclusions for deployment/ and source/. When retaining an older parent checkout, add those patterns to its local .git/info/exclude before proceeding. The installer applies a restricted Windows ACL to the newly created deployment directory before copying private data. It refuses to proceed if the ACL command fails.
 
 Data is read from the stopped legacy JobEngine data directory. A raw copy
 includes all files and SQLite sidecars, including secrets and original source
@@ -60,8 +63,7 @@ backups are read-only files plus SHA-256 manifests: this guards accidental
 writes and detects changes, not an administrator or malicious modification.
 Keep an additional encrypted offline backup if hardware failure is a concern.
 Never place these directories, reports, resumes, keys or launch URLs in GitHub.
-The backup remains in the local user's existing filesystem security boundary;
-this script does not independently encrypt it or change ACLs.
+The new deployment directory is restricted to the current Windows user, SYSTEM and administrators; this is not independent encryption.
 
 The working copy excludes dotenv files, cloud-summary.txt and root browser
 worker caches. The original configuration remains in the backup. Search
@@ -72,16 +74,20 @@ approvals and original artifacts are retained; legacy absolute output paths
 are historical references and are not promoted to approved materials.
 Revalidate the original PDF and text in the GUI. Do not trust legacy tailored
 files. Existing verified bundles must pass the ordinary current hash checks.
-Inherited optional cloud model/API credentials are suppressed by the new
-launcher; no private resume is sent to external model providers. Discovery
-still retrieves public postings over the network. The app's old CLI and
-other launchers are not part of this restricted acceptance path.
+Normal launches require approved cloud configuration and are cloud-first, with Ollama fallback under the existing quota router. Testing is explicitly local-only with -LocalOnly or -Benchmark. Cloud setup is local and reuses a Gemini credential from the stopped legacy .env or current process when selected; otherwise enter a key at a hidden prompt. It requires explicit approval of the exact anonymized summary and unbilled project. Full resume/profile files are not acceptable summaries. The selected bytes are hash-bound and rechecked each launch. Manual review is still necessary to remove identifying information. Only the summary and public posting excerpts go to the configured cloud scoring route. The key is stored locally in an ACL-protected JSON file, not encrypted separately. Do not share this file. Discovery still retrieves public postings over the network. The old CLI is not part of this restricted acceptance path.
+
+From the checkout:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Start-JobGetterPass65.ps1 -ConfigureCloud
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Start-JobGetterPass65.ps1 -CloudProbe
+
+The first command saves configuration; the second sends only a synthetic prompt through the real quota router and requires a Gemini response. It consumes a small request allowance, may fall back and fail, and does not transmit candidate data. A configured key is not evidence of live service availability. Daily scoring retains the existing 3.5 Flash Lite → 3.1 Flash Lite → Ollama routing and cooldowns.
 
 ## Acceptance checklist
 
 - Verify backup before use:
   
-      & "$env:LOCALAPPDATA\JobEngine-pass65\.venv\Scripts\python.exe" -I .\scripts\migrate_jobgetter_pass65.py --verify-backup --backup "$env:LOCALAPPDATA\JobEngine-pass65\backup"
+      & "C:\JobGetter3000\deployment\runtime\Scripts\python.exe" -I .\scripts\migrate_jobgetter_pass65.py --verify-backup --backup "C:\JobGetter3000\deployment\backups"
 
 - Inspect Ollama: ollama show --modelfile jobgetter:latest; ollama ps while
   scoring. Prior custom setup used 32768 context and temperature 0.2;
@@ -97,8 +103,7 @@ other launchers are not part of this restricted acceptance path.
 
   Exact prior per-job benchmark results were not recovered. Use this as the
   reproducible baseline, compare against human ratings, and record jobs/minute
-  and failure rate. Local-only mode cannot validate live cloud quota behavior;
-  prior CI tests mock quota reservations, cooldown, fallback and restart.
+  and failure rate. Run the separate CloudProbe and inspect actual scoring model results for cloud acceptance. Prior CI tests mock quota reservations, cooldown, fallback and restart.
 - Launch "JobGetter3000 - Pass 6.5" from desktop. Confirm loopback UI opens,
   review the existing history, held outcomes, settings and count of known
   jobs. Keep automatic application budget at zero.
