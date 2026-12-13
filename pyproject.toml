@@ -30,7 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.1"]
-discovery = ["python-jobspy>=1.1", "curl-cffi>=0.7"]
+discovery = ["python-jobspy>=1.1", "curl-cffi>=0.7", "mcp>=1.12,<2"]
+feeds = ["mcp>=1.12,<2"]
 
 [project.scripts]
 applypilot = "applypilot.cli:app"
@@ -48,7 +49,7 @@ build-backend = "hatchling.build"
 packages = ["src/applypilot"]
 
 [tool.hatch.build]
-artifacts = ["src/applypilot/config/*.yaml"]
+artifacts = ["src/applypilot/config/*.yaml", "src/applypilot/config/ats-seed.json"]
 
 [tool.ruff]
 target-version = "py311"
