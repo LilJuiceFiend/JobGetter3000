@@ -185,6 +185,7 @@ class NativeBrowser:
         self.allow_post=False
         self.post_count=0
         self.post_status=None
+        self.receipt_url=None
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -231,9 +232,14 @@ class NativeBrowser:
                 self.post_status=response.status
             if 300<=response.status<400:
                 dest=urljoin(url,response.headers.get("location",""))
-                if not same_origin(dest,self.route) or (is_post and (response.status not in (302,303) or not confirmation_url(dest,self.route))):
-                    routed.abort()
+                if is_post and response.status in (302,303) and confirmation_url(dest,self.route):
+                    # Suppress browser redirect entirely. A fresh, explicit GET
+                    # checks the receipt after the POST has finished.
+                    self.receipt_url=dest
+                    routed.fulfill(status=200,content_type="text/html",body="<html><body>Checking application receipt.</body></html>")
                     return
+                routed.abort()
+                return
             routed.fulfill(response=response)
         except Exception:
             routed.abort()
@@ -291,6 +297,11 @@ class NativeBrowser:
         try:
             self.field(plan,plan["submit"]).click(timeout=10000)
             self.page.wait_for_load_state("domcontentloaded",timeout=20000)
+            self.allow_post=False
+            if self.receipt_url:
+                response=self.page.goto(self.receipt_url,wait_until="domcontentloaded")
+                if response is None or response.status>=400:
+                    return False
             return (self.post_count==1 and self.post_status is not None and
                     (200<=self.post_status<300 or self.post_status in (302,303)) and
                     confirmation_url(self.page.url,self.route) and confirmation(self.snapshot()))
