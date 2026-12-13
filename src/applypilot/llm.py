@@ -137,8 +137,7 @@ class LLMClient:
         resp = self._client.post(
             url,
             json=payload,
-            headers={"Content-Type": "application/json"},
-            params={"key": self.api_key},
+            headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -194,7 +193,7 @@ class LLMClient:
         """Send a chat completion request and return the assistant message text."""
         # Qwen3 optimization: prepend /no_think to skip chain-of-thought
         # reasoning, saving tokens on structured extraction tasks.
-        if "qwen" in self.model.lower() and messages:
+        if ("qwen" in self.model.lower() or self.model == "jobgetter:latest") and messages:
             first = messages[0]
             if first.get("role") == "user" and not first["content"].startswith("/no_think"):
                 messages = [{"role": first["role"], "content": f"/no_think\n{first['content']}"}] + messages[1:]
@@ -291,7 +290,8 @@ def get_client() -> LLMClient:
     """Return (or create) the module-level LLMClient singleton."""
     global _instance
     if _instance is None:
-        base_url, model, api_key = _detect_provider()
+        from applypilot.jobgetter_router import enabled, local_settings
+        base_url, model, api_key = local_settings() if enabled() else _detect_provider()
         log.info("LLM provider: %s  model: %s", base_url, model)
         _instance = LLMClient(base_url, model, api_key)
     return _instance
