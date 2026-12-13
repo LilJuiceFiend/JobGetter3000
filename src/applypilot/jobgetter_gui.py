@@ -233,7 +233,8 @@ def create_app(token,port,controller=None):
         def action(conn):
             if sha(RESUME_PATH.read_bytes())!=body["text_hash"] or sha(RESUME_PDF_PATH.read_bytes())!=body["pdf_hash"]:
                 raise ValueError("Source files changed")
-            ident=snapshot(root_path(),RESUME_PATH,RESUME_PDF_PATH,cover_style=body.get("style","direct"))
+            ident=snapshot(root_path(),RESUME_PATH,RESUME_PDF_PATH,cover_style=body.get("style","direct"),
+                           expected_hashes=(body["text_hash"],body["pdf_hash"]))
             return {"status":"approved","id":ident}
         ctl.short_action("source",action)
         return {"status":"started"}
