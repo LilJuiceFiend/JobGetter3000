@@ -442,6 +442,7 @@ def _full_crawl(
     total_existing = 0
     total_errors = 0
     completed = 0
+    blocked = False
 
     for s in searches:
         result = _run_one_search(
@@ -456,6 +457,7 @@ def _full_crawl(
         total_existing += result["existing"]
         total_errors += result["errors"]
         if enabled() and result.get("blocked"):
+            blocked = True
             log.warning("JobSpy access restriction reported; stopping crawl for this run")
             break
 
@@ -476,6 +478,7 @@ def _full_crawl(
         "errors": total_errors,
         "db_total": db_total,
         "queries": completed,
+        "blocked": blocked,
     }
 
 
