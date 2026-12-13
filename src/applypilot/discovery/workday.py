@@ -296,6 +296,9 @@ def fetch_details(employer: dict, jobs: list[dict]) -> list[dict]:
     for job in jobs:
         _fetch_one_detail(employer, job)
         completed += 1
+        from applypilot.jobgetter_router import enabled
+        if enabled():
+            time.sleep(0.5)
         if "detail_error" in job:
             errors += 1
 
@@ -394,8 +397,11 @@ def _process_one(
     new, existing = store_results(conn, jobs, employers)
     log.info("%s: %d new, %d already in DB", emp["name"], new, existing)
 
-    return {"employer": emp["name"], "query": search_text,
-            "found": len(jobs), "new": new, "existing": existing}
+    result = {"employer": emp["name"], "query": search_text,
+              "found": len(jobs), "new": new, "existing": existing}
+    if any(j.get("detail_error") for j in jobs):
+        result["error"] = "one or more detail requests failed"
+    return result
 
 
 # -- Main orchestrator -------------------------------------------------------
