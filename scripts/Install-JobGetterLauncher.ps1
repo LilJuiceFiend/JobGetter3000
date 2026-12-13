@@ -20,7 +20,7 @@ if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
     if ($Python) { & $Python -m venv $venv } else { & py -3.12 -m venv $venv }
     if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
 }
-& $venvPython -m pip install -e "$repo[discovery]"
+& $venvPython -m pip install -e "${repo}[discovery]"
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 if ($InstallChromium) {
     & $venvPython -m playwright install chromium
