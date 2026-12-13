@@ -5,6 +5,7 @@ is not a daemon, distributed scheduler, or automatic application runner.
 """
 from __future__ import annotations
 import json
+from email.utils import parsedate_to_datetime
 import logging
 import time
 from pathlib import Path
@@ -64,6 +65,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
             report["board_attempts" if is_board else "employer_attempts"] += 1
             stats = {"new": 0, "existing": 0, "filtered": 0}
             status = "ok"
+            retry_after = 0
             try:
                 if is_board and provider in JOBSPY:
                     from applypilot.discovery.jobspy import run_discovery
@@ -74,7 +76,9 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
                     subset["jobgetter"] = dict(opts, max_board_queries=6)
                     result = run_discovery(subset)
                     stats.update({key: result.get(key, 0) for key in stats})
-                    if result.get("errors"):
+                    if not result.get("queries"):
+                        status = "no_queries"
+                    elif result.get("errors"):
                         status = "partial"
                     if result.get("blocked"):
                         status = "blocked"
@@ -99,12 +103,21 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
                 conn.rollback()
                 code = exc.response.status_code
                 status = "rate_limited" if code == 429 else "blocked" if code in (401,403) else "http_" + str(code)
+                raw = exc.response.headers.get("Retry-After")
+                if raw:
+                    try:
+                        retry_after = max(0, int(raw))
+                    except ValueError:
+                        try:
+                            retry_after = max(0, parsedate_to_datetime(raw).timestamp() - clock())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
             except Exception as exc:
                 conn.rollback()
                 # Never persist exception text: authenticated request URLs may contain keys.
                 status = "error_" + type(exc).__name__
             registry.finish(conn, provider, token, status, new=stats["new"],
-                            seen=sum(stats.values()), now=clock())
+                            seen=sum(stats.values()), now=clock(), retry_after=retry_after)
             for key, count in stats.items():
                 report[key] += count
             report["succeeded" if status == "ok" else "errors"] += 1
