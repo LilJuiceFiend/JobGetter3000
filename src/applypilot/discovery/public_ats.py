@@ -1,0 +1,150 @@
+"""Direct, read-only employer feeds. One bounded request per public board.
+
+Official API references:
+https://docs.greenhouse.io/job-board.html
+https://github.com/lever/postings-api
+No credentials, browser, LLM or application endpoint is used.
+"""
+from datetime import datetime, timezone
+from html import unescape
+import logging
+import re
+import time
+
+from bs4 import BeautifulSoup
+import httpx
+
+from applypilot.jobgetter_policy import assess, canonical_url, identity_keys, load_policy
+
+log = logging.getLogger(__name__)
+DEFAULT_BOARDS = (
+    ("greenhouse", "mitratech"), ("greenhouse", "edmentum"),
+    ("greenhouse", "netdocuments"), ("greenhouse", "centralreach"),
+    ("greenhouse", "applytopopulate"), ("lever", "bhg-inc"),
+    ("lever", "aerostrat"), ("greenhouse", "distantjob"),
+)
+ROLE = re.compile(r"\b(software|developer|programmer|full[\s-]?stack|back[\s-]?end|"
+                  r"application engineer|applications engineer|integration engineer|"
+                  r"technical lead|architect|devops|platform engineer|data engineer|"
+                  r"systems engineer|sre|qa engineer|test engineer|engineer ii|engineer iii)\b|"
+                  r"\.net\b|c#", re.I)
+
+
+def plain(html):
+    return BeautifulSoup(unescape(str(html or "")), "html.parser").get_text("\n", strip=True)
+
+
+def normalize(provider, token, data):
+    if provider == "greenhouse":
+        rows = data["jobs"]
+        for item in rows:
+            yield {"url": item.get("absolute_url"), "title": item.get("title"),
+                   "location": (item.get("location") or {}).get("name"),
+                   "full_description": plain(item.get("content")), "salary": None,
+                   "site": "greenhouse:" + token}
+    elif provider == "lever":
+        for item in data:
+            cat = item.get("categories") or {}
+            locs = cat.get("allLocations") or [cat.get("location") or ""]
+            country = item.get("country")
+            location = "; ".join(str(x) for x in locs if x)
+            if country:
+                location += " " + country
+            if item.get("workplaceType") in ("remote", "hybrid", "on-site"):
+                location += " " + item["workplaceType"]
+            desc = "\n".join([item.get("descriptionPlain") or plain(item.get("description"))] +
+                              [str(x.get("text") or "") + "\n" + plain(x.get("content"))
+                               for x in item.get("lists") or []] +
+                              [item.get("additionalPlain") or ""])
+            salary = None
+            pay = item.get("salaryRange") or {}
+            if pay.get("currency") == "USD" and pay.get("min") and pay.get("max"):
+                interval = str(pay.get("interval") or "")
+                if interval in ("per-year-salary", "year", "yearly", "annual"):
+                    salary = f"USD{pay['min']}-USD{pay['max']}/year"
+            yield {"url": item.get("hostedUrl"), "application_url": item.get("applyUrl"),
+                   "title": item.get("text"), "location": location, "salary": salary,
+                   "full_description": desc.strip(), "site": "lever:" + token}
+
+
+def board_endpoint(provider, token):
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", token):
+        raise ValueError("Invalid board token")
+    if provider == "greenhouse":
+        return f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs", {"content": "true"}
+    if provider == "lever":
+        return f"https://api.lever.co/v0/postings/{token}", {"mode": "json", "limit": 200}
+    raise ValueError("Unsupported public job feed")
+
+
+def store_feed(conn, jobs, policy):
+    now = datetime.now(timezone.utc).isoformat()
+    stats = {"new": 0, "existing": 0, "filtered": 0}
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        keys = set()
+        for row in conn.execute("SELECT url, application_url FROM jobs"):
+            keys.update(identity_keys(dict(row)))
+        for job in jobs:
+            if not job.get("title") or not ROLE.search(job["title"]) or assess(job, policy)["state"] == "reject":
+                stats["filtered"] += 1
+                continue
+            url = job.get("url")
+            if not canonical_url(url):
+                stats["filtered"] += 1
+                continue
+            identities = identity_keys(job)
+            if identities & keys:
+                stats["existing"] += 1
+                continue
+            desc = job.get("full_description") or ""
+            app = job.get("application_url") or url
+            if not canonical_url(app):
+                app = url
+            conn.execute("""INSERT INTO jobs (url,title,salary,description,location,site,strategy,
+                discovered_at,full_description,application_url,detail_scraped_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (url, job["title"], job.get("salary"), desc[:500], job.get("location"),
+                 job["site"], "public_ats", now, desc if len(desc) > 200 else None,
+                 app, now if len(desc) > 200 else None))
+            keys.update(identities)
+            stats["new"] += 1
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return stats
+
+
+def discover(cfg, conn, client=None, sleep=time.sleep):
+    opts = cfg.get("jobgetter", {})
+    configured = opts.get("public_boards")
+    boards = DEFAULT_BOARDS if configured is None else [(b["provider"], b["token"]) for b in configured]
+    boards = list(dict.fromkeys(boards))[:max(0, min(50, int(opts.get("max_public_boards", 12))))]
+    stats = {"new": 0, "existing": 0, "filtered": 0, "errors": 0, "boards": 0}
+    policy = load_policy()
+    own = client is None
+    client = client or httpx.Client(timeout=20, follow_redirects=False, trust_env=False)
+    blocked = set()
+    try:
+        for provider, token in boards:
+            if provider in blocked:
+                continue
+            try:
+                url, params = board_endpoint(provider, token)
+                response = client.get(url, params=params, headers={"Accept": "application/json"})
+                if response.status_code in (403, 429):
+                    blocked.add(provider)  # stop provider for this run; no evasion
+                response.raise_for_status()
+                results = store_feed(conn, normalize(provider, token, response.json()), policy)
+                for key, value in results.items():
+                    stats[key] += value
+                stats["boards"] += 1
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                stats["errors"] += 1
+                log.warning("Public board %s:%s failed (%s)", provider, token, type(exc).__name__)
+            sleep(0.5)
+    finally:
+        if own:
+            client.close()
+    return stats
