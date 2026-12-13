@@ -164,3 +164,28 @@ def test_refresh_posting_requires_explicit_confirmation():
     assert not ctl.actions
     assert client.post("/api/refresh-posting",json={"url":"https://example.invalid/1","confirmed":True},headers=HEADERS).status_code==200
     assert ctl.actions==[("refresh_posting",)]
+
+
+def test_material_download_is_private_exact_and_stale_safe(tmp_path,monkeypatch):
+    from applypilot import database
+    data=b"synthetic PDF bytes"
+    path=tmp_path/"resume.pdf"
+    path.write_bytes(data)
+    job={"url":"https://example.invalid/job/1"}
+    monkeypatch.setattr(database,"get_connection",lambda:object())
+    monkeypatch.setattr(gui.workflow,"job_for",lambda conn,url:job)
+    monkeypatch.setattr(gui,"latest_valid",lambda conn,root,job:{
+        "bundle_id":"current","paths":{"resume.pdf":path},
+        "manifest":{"files":{"resume.pdf":gui.sha(data)}}})
+    client=TestClient(gui.create_app(TOKEN,PORT,FakeController()),base_url=ORIGIN)
+    body={"url":job["url"],"bundle_id":"current","name":"resume.pdf"}
+    assert client.post("/api/material-file",json=body).status_code==401
+    assert client.post("/api/material-file",json=body,headers={**HEADERS,"Origin":"https://evil.invalid"}).status_code==403
+    assert client.post("/api/material-file",json={**body,"name":"../resume.pdf"},headers=HEADERS).status_code==400
+    assert client.post("/api/material-file",json={**body,"bundle_id":"old"},headers=HEADERS).status_code==400
+    result=client.post("/api/material-file",json=body,headers=HEADERS)
+    assert result.status_code==200 and result.content==data
+    assert result.headers["Content-Disposition"]=='attachment; filename="resume.pdf"'
+    assert result.headers["Cache-Control"]=="no-store"
+    path.write_bytes(b"altered")
+    assert client.post("/api/material-file",json=body,headers=HEADERS).status_code==400

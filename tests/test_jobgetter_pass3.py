@@ -185,3 +185,16 @@ def test_database_keeps_legacy_and_never_enables_submission(approved, tmp_path, 
         assert get_jobs_by_stage(conn,"pending_tailor",min_score=8) == []
     finally:
         close_connection(path)
+
+
+def test_real_chromium_material_rendering(approved):
+    import os
+    if os.getenv("JOBGETTER_BROWSER_TEST")!="1":
+        pytest.skip("Chromium optional outside CI")
+    from applypilot.materials import render
+    root=approved[0]
+    bid,manifest=build_bundle(root,JOB,renderer=render)
+    assert manifest["mode"]=="reordered",manifest["fallback_reason"]
+    verified=verify_bundle(root,JOB,bid)
+    assert "cover.pdf" in verified["paths"]
+    assert verified["paths"]["resume.pdf"].read_bytes().startswith(b"%PDF")

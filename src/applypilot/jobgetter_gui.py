@@ -261,11 +261,36 @@ def create_app(token,port,controller=None):
         try:
             bundle=latest_valid(conn,root_path(),job)
             if bundle:
+                result["bundle_id"]=bundle["bundle_id"]
+                result["available_files"]=[name for name in ("resume.pdf","cover.pdf","cover.txt") if name in bundle["paths"]]
+                result["material_mode"]=bundle["manifest"]["mode"]
                 result["resume"]=bundle["paths"]["resume.txt"].read_text(encoding="utf-8")
                 result["cover"]=bundle["paths"]["cover.txt"].read_text(encoding="utf-8")
         except Exception:
             pass
         return result
+
+    @app.post("/api/material-file")
+    def material_file(body:dict):
+        # Private manual handoff, not submission. Resolve only a named file
+        # in the exact current verified bundle for this stored posting.
+        from applypilot.database import get_connection
+        name=body.get("name")
+        if name not in ("resume.pdf","cover.pdf","cover.txt"):
+            raise ValueError("Unsupported attachment")
+        conn=get_connection()
+        job=workflow.job_for(conn,body["url"])
+        try:
+            bundle=latest_valid(conn,root_path(),job)
+            if not bundle or bundle["bundle_id"]!=body.get("bundle_id") or name not in bundle["paths"]:
+                raise ValueError("Attachment is unavailable or stale")
+            data=bundle["paths"][name].read_bytes()
+            if sha(data)!=bundle["manifest"]["files"][name]:
+                raise ValueError("Attachment changed after verification")
+        except (OSError,KeyError,TypeError,ValueError):
+            raise ValueError("Attachment is unavailable or stale") from None
+        return Response(data,media_type="application/pdf" if name.endswith(".pdf") else "text/plain",
+                        headers={"Content-Disposition":f'attachment; filename="{name}"'})
 
     return app
 
