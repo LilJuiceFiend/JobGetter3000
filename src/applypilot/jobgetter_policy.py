@@ -12,7 +12,7 @@ TRACKING = {"source", "ref", "referrer", "trackingid", "gh_src", "lever-source",
             "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"}
 REMOTE = re.compile(r"\b(remote|work from home|wfh|anywhere|distributed)\b", re.I)
 FOREIGN = re.compile(r"\b(canada|india|philippines|united kingdom|uk|germany|australia|"
-                     r"singapore|europe|emea|apac|toronto|vancouver|montreal|london)\b", re.I)
+                     r"singapore|europe|emea|apac)\b", re.I)
 US = re.compile(r"\b(united states|u\.s\.a?\.?|usa|us)\b", re.I)
 EXCLUDED = re.compile(r"\b(intern(?:ship)?|co-op|vice president|chief executive|"
                       r"chief technology officer|senior director|recruiter)\b", re.I)
@@ -78,8 +78,21 @@ def canonical_url(url):
 
 def identity_keys(job):
     """Use only URL identities, never collapse same title/company requisitions."""
-    return {key for url in (job.get("url"), job.get("application_url"), job.get("apply_url"))
-            if (key := canonical_url(url))}
+    keys = set()
+    primary = canonical_url(job.get("url"))
+    if primary:
+        keys.add(primary)
+    for field in ("application_url", "apply_url"):
+        key = canonical_url(job.get(field))
+        if not key:
+            continue
+        p = urlsplit(key)
+        # Shared career pages or generic application links are not identities.
+        if (re.search(r"/(?:job|jobs|posting|postings|position)/[^/]+", p.path, re.I)
+                or re.search(r"(?:^|&)(?:jk|gh_jid|jobId|job_id|requisitionId)=[^&]+", p.query, re.I)
+                or re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", p.path, re.I)):
+            keys.add(key)
+    return keys
 
 
 def salary_band(value):
@@ -92,7 +105,7 @@ def salary_band(value):
     # Only structured salary strings, not arbitrary description numbers.
     pat = rf"(?:usd\s*|\$\s*)?({NUM})\s*(k)?"
     match = re.fullmatch(pat + rf"(?:\s*(?:-|–|—|to)\s*{pat})?"
-                         r"\s*(?:(?:/|\bper\s+)(?:year|yr|annual)|annually|annual|a year)?", text)
+                         r"\s*(?:(?:/|\bper\s+)(?:yearly|year|yr|annual)|annually|annual|a year)?", text)
     if not match:
         return None
     low = float(match[1].replace(",", "")) * (1000 if match[2] else 1)
