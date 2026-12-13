@@ -61,8 +61,10 @@ def draft_claims(text):
 
 def validate_claims(text, library):
     expected = draft_claims(text)
-    if not isinstance(library, dict) or set(library) != {"version", "source_text_sha256", "groups"}:
+    if not isinstance(library, dict) or set(library) not in ({"version", "source_text_sha256", "groups"}, {"version", "source_text_sha256", "groups", "cover_style"}):
         raise ValueError("Invalid claim library schema")
+    if library.get("cover_style","direct") not in ("direct","hello","formal","brief"):
+        raise ValueError("Unknown cover style")
     if library["version"] != 1 or library["source_text_sha256"] != expected["source_text_sha256"]:
         raise ValueError("Claim library does not match the approved original text")
     if not isinstance(library["groups"], list):
@@ -121,7 +123,7 @@ def valid_pdf(data):
     return extracted, len(reader.pages)
 
 
-def snapshot(root, text_path, pdf_path, claims_path=None):
+def snapshot(root, text_path, pdf_path, claims_path=None, cover_style=None):
     """Only invoked by the explicit local approval command."""
     text_bytes = Path(text_path).read_bytes()
     text = text_bytes.decode("utf-8-sig")
@@ -131,6 +133,9 @@ def snapshot(root, text_path, pdf_path, claims_path=None):
     valid_pdf(pdf)
     library = validate_claims(text, read_json(claims_path)) if claims_path else {
         "version": 1, "source_text_sha256": sha(text.encode("utf-8")), "groups": []}
+    if cover_style is not None:
+        library["cover_style"] = cover_style
+    validate_claims(text, library)
     manifest = {"version": 1, "text_sha256": sha(text_bytes), "pdf_sha256": sha(pdf),
                 "claims_sha256": sha(canonical(library)), "approval": "candidate_attested"}
     approval_id = sha(canonical(manifest))
