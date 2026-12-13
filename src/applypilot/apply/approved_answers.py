@@ -1,6 +1,7 @@
 """Explicitly reviewed local application answers; no credential or LLM access."""
 from pathlib import Path
 import re
+import unicodedata
 
 from applypilot.materials_claims import canonical, sha, atomic_write, read_json
 
@@ -33,7 +34,7 @@ NEVER = re.compile(r"\b(consent|certify|certification of accuracy|attest|agree|a
 
 
 def label_key(label):
-    value = str(label or "").casefold()
+    value = "".join(c for c in unicodedata.normalize("NFKD",str(label or "").casefold()) if not unicodedata.combining(c))
     value = re.sub(r"\b(required|optional)\b", "", value)
     return " ".join(re.sub(r"[^a-z0-9+#.]+"," ",value).split()).strip(".")
 
