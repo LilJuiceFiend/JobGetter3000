@@ -206,7 +206,7 @@ def claim(conn, provider, token, now=None):
     return cur.rowcount == 1
 
 
-def finish(conn, provider, token, status, *, new=0, seen=0, now=None):
+def finish(conn, provider, token, status, *, new=0, seen=0, now=None, retry_after=0):
     now = time.time() if now is None else now
     row = conn.execute("SELECT failures,relevance FROM discovery_sources WHERE provider=? AND token=?",
                        (provider, token)).fetchone()
@@ -220,11 +220,12 @@ def finish(conn, provider, token, status, *, new=0, seen=0, now=None):
         failures = row[0]+1
         wait = min(7*86400, 3600*2**min(failures,7))
         if status in ("blocked", "rate_limited"):
-            wait = max(wait, 86400 if status == "blocked" else 3600)
+            wait = max(wait, 86400 if status == "blocked" else 3600, retry_after)
             conn.execute("""INSERT INTO discovery_provider_pause VALUES (?,?) ON CONFLICT(provider)
                 DO UPDATE SET until=MAX(until,excluded.until)""", (provider, now+wait))
-        conn.execute("UPDATE discovery_sources SET failures=?,next_due=?,last_status=? WHERE provider=? AND token=?",
-                     (failures, now+wait, status, provider, token))
+        conn.execute("""UPDATE discovery_sources SET failures=?,next_due=?,last_status=?,
+                     new_total=new_total+?,seen_total=seen_total+? WHERE provider=? AND token=?""",
+                     (failures, now+wait, status, new, seen, provider, token))
     conn.commit()
 
 
