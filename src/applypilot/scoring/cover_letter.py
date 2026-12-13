@@ -202,9 +202,11 @@ def run_cover_letters(min_score: int = 7, limit: int = 20,
     """
     from applypilot.jobgetter_router import enabled
     if enabled():
-        from applypilot.materials import run_materials
-        result = run_materials(min_score, limit)
-        return {"generated": result["approved"], "errors": result["errors"], "elapsed": result["elapsed"]}
+        from applypilot.materials import audit_materials
+        started = time.monotonic()
+        result = audit_materials(min_score=min_score)
+        return {"generated": 0, "verified": result["verified"], "missing": result["missing"],
+                "errors": result["errors"], "elapsed": time.monotonic() - started}
     profile = load_profile()
     resume_text = RESUME_PATH.read_text(encoding="utf-8")
     conn = get_connection()
