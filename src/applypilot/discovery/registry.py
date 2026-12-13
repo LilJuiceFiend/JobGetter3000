@@ -174,15 +174,26 @@ def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=()):
     slots = ",".join("?" for _ in allowed)
     # Oldest overdue boards win within a capped interval; relevance is a bonus,
     # not a permanent starvation mechanism. New boards get one initial chance.
-    return [dict(row) for row in conn.execute(f"""
+    rows = [dict(row) for row in conn.execute(f"""
         SELECT * FROM discovery_sources s WHERE provider IN ({slots})
         AND mode NOT IN ('recognition_only','manual_import','permission_required','disabled') AND next_due <= ?
         AND NOT EXISTS (SELECT 1 FROM discovery_provider_pause p
                         WHERE p.provider=s.provider AND p.until>?)
         ORDER BY (CASE WHEN last_attempt IS NULL THEN ? ELSE next_due END
                   - MIN(relevance,1.0)*21600), provider, token
-        LIMIT ?
-    """, (*sorted(allowed), now, now, now-86400, limit))]
+    """, (*sorted(allowed), now, now, now-86400))]
+    if board_names is not None or len(rows) <= limit:
+        return rows[:limit]
+    # Reserve one third of available slots for revisits, even while hundreds
+    # of untested seed boards are still awaiting their first observation.
+    revisits = [row for row in rows if row["last_attempt"] is not None]
+    firsts = [row for row in rows if row["last_attempt"] is None]
+    revisit_count = min(len(revisits), max(1, limit // 3))
+    first_count = min(len(firsts), limit - revisit_count)
+    selected = revisits[:revisit_count] + firsts[:first_count]
+    selected.extend(revisits[revisit_count:revisit_count + limit - len(selected)])
+    selected.extend(firsts[first_count:first_count + limit - len(selected)])
+    return selected
 
 
 def claim(conn, provider, token, now=None):
