@@ -16,7 +16,7 @@ from applypilot.materials_claims import (atomic_write, canonical, load_approval,
                                         select, sha, valid_pdf, words, BULLET)
 
 log = logging.getLogger(__name__)
-VERSION = 1
+VERSION = 2
 
 
 def root_path():
@@ -96,17 +96,19 @@ def cover_text(job, library):
         claim = BULLET.match(c["text"]).group(1)
         if len(claim) <= 420 and len(chosen) < 2:
             chosen.append((c["id"], claim))
-    if not chosen:
-        return ("Dear Hiring Team,\n\n"
-                "Please consider my application. My attached resume describes my experience and qualifications. "
-                "I would welcome the opportunity to discuss them with you.\n\nThank you for your consideration.\n", [])
-    letter = ("Dear Hiring Team,\n\n"
-              "Please consider my application. These are accomplishments from my resume that may be relevant to this role:\n\n"
-              + "\n".join("- " + claim for _, claim in chosen) +
-              "\n\nI would welcome the opportunity to discuss my experience and how I could contribute to your team.\n\n"
-              "Thank you for your consideration.\n")
+    style = library.get("cover_style","direct")
+    greeting = "Hello,\n\n" if style == "hello" else "Dear Hiring Manager,\n\n" if style == "formal" else ""
+    if not chosen or style == "brief":
+        return (greeting + "I'm interested in this opportunity. I've attached my resume, and I'd welcome "
+                "a conversation about the role and how my experience could help your team.\n\n"
+                "Thank you for your time.\n", [])
+    # Preserve source wording exactly, without inventing a company-specific motivation.
+    letter = (greeting + "I'd like to be considered for this position. Here are a couple of examples "
+              "of my work that may be relevant:\n\n" +
+              "\n".join("- " + claim for _, claim in chosen) +
+              "\n\nI'd be happy to talk through my experience and learn more about the role.\n\n"
+              "Thank you for your time.\n")
     return letter, [id_ for id_, _ in chosen]
-
 
 def build_bundle(root, job, approval=None, renderer=render):
     root = Path(root)
