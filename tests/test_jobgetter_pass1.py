@@ -96,7 +96,9 @@ def test_reject_nonlocal_endpoint(monkeypatch):
 
 
 def test_exact_acquisition(tmp_path, monkeypatch):
+    import atexit
     from applypilot.apply import launcher
+    atexit.unregister(launcher.cleanup_on_exit)
     db = sqlite3.connect(tmp_path / "jobs.db")
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE jobs (
