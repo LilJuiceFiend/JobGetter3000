@@ -18,6 +18,7 @@ def main():
     approve.add_argument("--text", type=Path, default=RESUME_PATH)
     approve.add_argument("--pdf", type=Path, default=RESUME_PDF_PATH)
     approve.add_argument("--claims", type=Path)
+    approve.add_argument("--cover-style", choices=("direct","hello","formal","brief"))
     approve.add_argument("--confirm", action="store_true", help="I reviewed and approve these exact files")
     prepare = sub.add_parser("prepare", help="Build materials without making applications")
     prepare.add_argument("--min-score", type=int, default=8, choices=range(1,11))
@@ -42,7 +43,7 @@ def main():
     elif args.command == "approve":
         if not args.confirm:
             parser.error("Review both original files and any claims; pass --confirm only when accurate")
-        aid = snapshot(root, args.text, args.pdf, args.claims)
+        aid = snapshot(root, args.text, args.pdf, args.claims, args.cover_style)
         print(json.dumps({"approval_id": aid, "mode": "claim_reordering" if args.claims else "original_only"}))
     elif args.command == "prepare":
         if not 1 <= args.limit <= 500:
