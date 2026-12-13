@@ -102,11 +102,12 @@ def store_feed(conn, jobs, policy):
             if not canonical_url(app):
                 app = url
             conn.execute("""INSERT INTO jobs (url,title,salary,description,location,site,strategy,
-                discovered_at,full_description,application_url,detail_scraped_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                discovered_at,full_description,application_url,detail_scraped_at,detail_error)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (url, job["title"], job.get("salary"), desc[:500], job.get("location"),
                  job["site"], "public_ats", now, desc if len(desc) > 200 else None,
-                 app, now if len(desc) > 200 else None))
+                 app, now if len(desc) > 200 or job.get("listing_only") else None,
+                 "source listing only; verify full posting manually" if job.get("listing_only") and len(desc) <= 200 else None))
             keys.update(identities)
             stats["new"] += 1
         conn.commit()
