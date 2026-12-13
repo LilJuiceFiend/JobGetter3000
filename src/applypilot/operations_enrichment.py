@@ -13,6 +13,8 @@ from applypilot.operations_budget import stamp
 
 
 def enrich(conn,limit,client=None,sleep=time.sleep):
+    from applypilot.discovery.registry import initialize
+    initialize(conn)
     cfg_policy=load_policy()
     rows=conn.execute("""SELECT * FROM jobs WHERE COALESCE(full_description,'')=''
         AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
@@ -25,12 +27,14 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
         for row in rows:
             job=dict(row)
             route=route_for(job.get("application_url") or job["url"])
-            if not route:
+            original=route_for(job["url"])
+            if not route or (original and original.key!=route.key):
                 stats["manual_only"]+=1
                 continue
             if stats["attempted"]>=limit:
                 break
-            if route.provider in blocked:
+            pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider=?",(route.provider,)).fetchone()
+            if route.provider in blocked or (pause and pause[0]>time.time()):
                 continue
             # These are the same public GET interfaces as default ATS discovery.
             stats["attempted"]+=1
@@ -49,8 +53,6 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
                 stats["errors"]+=1
                 if exc.response.status_code in (401,403,429):
                     blocked.add(route.provider)
-                    from applypilot.discovery.registry import initialize
-                    initialize(conn)
                     conn.execute("""INSERT INTO discovery_provider_pause VALUES (?,?) ON CONFLICT(provider)
                         DO UPDATE SET until=MAX(until,excluded.until)""",(route.provider,time.time()+86400))
                     conn.commit()
