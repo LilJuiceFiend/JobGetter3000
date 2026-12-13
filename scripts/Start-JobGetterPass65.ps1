@@ -1,10 +1,10 @@
 [CmdletBinding()]
-param([switch]$Benchmark,[switch]$NoPause)
+param([switch]$Benchmark,[switch]$LocalOnly,[switch]$ConfigureCloud,[switch]$CloudProbe,[switch]$NoPause)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$root = Join-Path $env:LOCALAPPDATA 'JobEngine-pass65'
+$root = 'C:\JobGetter3000\deployment'
 $data = Join-Path $root 'data'
-$exe = Join-Path $root '.venv\Scripts\python.exe'
+$exe = Join-Path $root 'runtime\Scripts\python.exe'
 $receipt = Join-Path $root 'deployment.json'
 $lock = $null
 $code = 1
@@ -18,7 +18,7 @@ try {
     $lock = [IO.File]::Open((Join-Path $root 'launcher.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $models = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10
     if (-not @($models.models | Where-Object { $_.name -ceq $settings.model }).Count) {
-        throw 'Configured Ollama model is unavailable. No cloud fallback will be used.'
+        throw 'Configured Ollama model is unavailable. Start Ollama before launching.'
     }
     Set-Location -LiteralPath $root
     $env:APPLYPILOT_DIR = $data
@@ -27,11 +27,17 @@ try {
     $env:JOBGETTER_LOCAL_MODEL = $settings.model
     $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'browsers'
     $bootstrap = Join-Path $PSScriptRoot 'launch_jobgetter_pass65.py'
-    if ($Benchmark) {
-        $baseline = Join-Path $root 'backup\sqlite\applypilot.db'
-        & $exe -I $bootstrap applypilot.jobgetter_benchmark --db $baseline --limit 20
+    if ($ConfigureCloud) {
+        & $exe -I $bootstrap configure (Join-Path $root 'backups')
+    } elseif ($CloudProbe) {
+        & $exe -I $bootstrap probe
+    } elseif ($Benchmark) {
+        $baseline = Join-Path $root 'backups\sqlite\applypilot.db'
+        & $exe -I $bootstrap local applypilot.jobgetter_benchmark --db $baseline --limit 20
+    } elseif ($LocalOnly) {
+        & $exe -I $bootstrap local applypilot.jobgetter_gui
     } else {
-        & $exe -I $bootstrap applypilot.jobgetter_gui
+        & $exe -I $bootstrap cloud applypilot.jobgetter_gui
     }
     $code = $LASTEXITCODE
 } catch {
