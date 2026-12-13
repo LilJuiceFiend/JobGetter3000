@@ -154,3 +154,13 @@ def test_browser_dashboard_controls():
         server.should_exit=True
         thread.join(5)
         sock.close()
+
+
+def test_refresh_posting_requires_explicit_confirmation():
+    ctl=FakeController()
+    ctl.short_action=lambda kind, action: ctl.actions.append((kind,))
+    client=TestClient(gui.create_app(TOKEN,PORT,ctl),base_url=ORIGIN)
+    assert client.post("/api/refresh-posting",json={"url":"x"},headers=HEADERS).status_code==400
+    assert not ctl.actions
+    assert client.post("/api/refresh-posting",json={"url":"https://example.invalid/1","confirmed":True},headers=HEADERS).status_code==200
+    assert ctl.actions==[("refresh_posting",)]

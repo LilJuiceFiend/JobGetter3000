@@ -124,3 +124,16 @@ def test_direct_enrichment_only_known_routes(db,monkeypatch):
         result=e.enrich(db,1,client,lambda _:None)
     assert result["enriched"]==1 and len(calls)==1
     assert calls[0].startswith("https://boards-api.greenhouse.io/")
+
+
+def test_enrichment_does_not_charge_for_already_scored_incomplete_job(db,monkeypatch):
+    from applypilot import operations_enrichment as e
+    monkeypatch.setattr(e,"load_policy",lambda:Policy())
+    insert(db,{**POST,"full_description":None,"fit_score":9})
+    calls=[]
+    def handle(req):
+        calls.append(str(req.url))
+        raise AssertionError("Already-scored row cannot be updated by enrichment")
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result=e.enrich(db,1,client,lambda _:None)
+    assert result["attempted"]==0 and calls==[]

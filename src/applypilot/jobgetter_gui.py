@@ -128,6 +128,17 @@ def create_app(token,port,controller=None):
         ctl.application(url,body["submit"])
         return {"status":"started"}
 
+    @app.post("/api/refresh-posting")
+    def refresh_posting(body:dict):
+        url=body.get("url")
+        if not isinstance(url,str) or not url or len(url)>4000 or body.get("confirmed") is not True:
+            raise ValueError()
+        def action(conn):
+            _,data=approved_answers.load(workflow.application_root())
+            return workflow.refresh(conn,url,data)
+        ctl.short_action("refresh_posting",action)
+        return {"status":"started"}
+
     @app.post("/api/confirm")
     def confirm(body:dict):
         nonce,reply=body.get("id"),body.get("reply")

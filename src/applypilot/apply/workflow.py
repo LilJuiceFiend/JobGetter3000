@@ -92,7 +92,7 @@ def refresh(conn, url, answer_data, client=None):
     own=client is None
     client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
     try:
-        live,_,_=current_posting(client,route,job)
+        live,_,_=current_posting(client,route,job,allow_title_change=True)
     finally:
         if own:
             client.close()

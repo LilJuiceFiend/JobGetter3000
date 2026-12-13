@@ -101,7 +101,7 @@ def normalize_title(title):
     return " ".join(str(title or "").casefold().split())
 
 
-def current_posting(client, route, job, policy=None):
+def current_posting(client, route, job, policy=None, *, allow_title_change=False):
     """Published GET only; never invoke a submission API."""
     res = client.get(route.api_url, params={"questions":"true"} if route.provider=="greenhouse" else {"mode":"json"})
     res.raise_for_status()
@@ -116,7 +116,7 @@ def current_posting(client, route, job, policy=None):
     linked = route_for(link)
     if not linked or linked.key != route.key:
         raise ValueError("Live posting application destination differs")
-    if normalize_title(live["title"]) != normalize_title(job.get("title")):
+    if not allow_title_change and normalize_title(live["title"]) != normalize_title(job.get("title")):
         raise ValueError("Live posting title differs; refresh job and materials")
     if not live.get("full_description") or len(live["full_description"]) < 100:
         raise ValueError("Live posting lacks a usable job description")

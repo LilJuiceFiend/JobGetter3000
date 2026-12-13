@@ -19,7 +19,7 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
     opts=load_search_config().get("jobgetter",{})
     cfg_policy=load_policy()
     rows=conn.execute("""SELECT * FROM jobs WHERE COALESCE(full_description,'')=''
-        AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
+        AND fit_score IS NULL AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
         AND """+ACTIVE_SQL+""" ORDER BY discovered_at DESC,url""").fetchall()
     own=client is None
     client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
