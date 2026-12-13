@@ -60,7 +60,7 @@ def score_batch(router, resume, summary, jobs, policy=None):
     else:
         build = messages
         validate = lambda text: parse_batch(text, len(jobs))
-    local = build(summary or resume, jobs)
+    local = build(resume, jobs)
     cloud = build(summary, jobs) if summary else None
     results, model = router.complete("score", local, cloud, validate, max_tokens=3072 if policy is not None else 2048)
     for result in results:

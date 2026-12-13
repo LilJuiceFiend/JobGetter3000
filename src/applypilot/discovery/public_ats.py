@@ -96,9 +96,10 @@ def store_feed(conn, jobs, policy):
                 continue
             identities = identity_keys(job)
             desc = job.get("full_description") or ""
+            full = len(desc) > 200 and not job.get("description_is_excerpt")
             matches = {keys[key] for key in identities if key in keys}
             if matches:
-                if len(matches) == 1 and len(desc) > 200:
+                if len(matches) == 1 and full:
                     conn.execute("""UPDATE jobs SET full_description=?, description=?,
                         detail_scraped_at=?, detail_error=NULL
                         WHERE url=? AND COALESCE(full_description,'')=''
@@ -114,9 +115,9 @@ def store_feed(conn, jobs, policy):
                 discovered_at,full_description,application_url,detail_scraped_at,detail_error)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (url, job["title"], job.get("salary"), desc[:500], job.get("location"),
-                 job["site"], "public_ats", now, desc if len(desc) > 200 else None,
-                 app, now if len(desc) > 200 or job.get("listing_only") else None,
-                 "source listing only; verify full posting manually" if job.get("listing_only") and len(desc) <= 200 else None))
+                 job["site"], "public_ats", now, desc if full else None,
+                 app, now if full or job.get("listing_only") else None,
+                 "source listing only; verify full posting manually" if job.get("listing_only") and not full else None))
             for key in identities:
                 keys[key] = url
             stats["new"] += 1

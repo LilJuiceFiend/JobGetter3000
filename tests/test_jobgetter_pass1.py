@@ -122,3 +122,22 @@ def test_exact_acquisition(tmp_path, monkeypatch):
         assert launcher.acquire_job(base + "one", 8) is None
     finally:
         db.close()
+
+
+def test_local_fallback_uses_full_resume_even_when_cloud_summary_approved(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
+    monkeypatch.setenv("JOBGETTER_LOCAL_URL", "http://127.0.0.1:11434/v1")
+    calls=[]
+    def fake(req):
+        calls.append(req.url.host)
+        if req.url.host != "127.0.0.1":
+            assert "PRIVATE CONTACT" not in req.content.decode()
+            return httpx.Response(403)
+        assert "PRIVATE CONTACT" in req.content.decode()
+        return httpx.Response(200,json={"choices":[{"message":{"content":json.dumps([result()])}}]})
+    router=Router(Quota(tmp_path/"quota.db"),transport=httpx.MockTransport(fake))
+    try:
+        assert score_batch(router,"PRIVATE CONTACT","C# developer",[{"title":"Developer"}])[0]["score"]==7
+        assert calls==["generativelanguage.googleapis.com","127.0.0.1"]
+    finally:
+        router.close()
