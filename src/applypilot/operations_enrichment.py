@@ -15,6 +15,8 @@ from applypilot.operations_budget import stamp
 def enrich(conn,limit,client=None,sleep=time.sleep):
     from applypilot.discovery.registry import initialize
     initialize(conn)
+    from applypilot.config import load_search_config
+    opts=load_search_config().get("jobgetter",{})
     cfg_policy=load_policy()
     rows=conn.execute("""SELECT * FROM jobs WHERE COALESCE(full_description,'')=''
         AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
@@ -22,7 +24,9 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
     own=client is None
     client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
     stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0}
-    blocked=set()
+    blocked=set(opts.get("disabled_ats") or [])
+    if opts.get("direct_feeds",True) is False:
+        blocked.update(("greenhouse","lever","lever_eu"))
     try:
         for row in rows:
             job=dict(row)
