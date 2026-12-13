@@ -1,7 +1,7 @@
 name: JobGetter offline regression
 on:
   pull_request:
-    branches: [main, 'chatgpt/pass-2-intelligent-discovery']
+    branches: [main, 'chatgpt/pass-2-intelligent-discovery', 'chatgpt/pass-5-operational-workflow']
 permissions:
   contents: read
 jobs:
@@ -16,10 +16,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e '.[dev]'
+      - run: python -m pip install -e '.[dev,gui]'
       - run: python -m playwright install --with-deps chromium
       - run: python -m compileall -q src
-      - run: python -m pytest tests/test_jobgetter_pass1.py tests/test_jobgetter_pass2.py tests/test_jobgetter_pass21.py tests/test_jobgetter_pass3.py tests/test_jobgetter_pass4.py tests/test_jobgetter_pass5.py -q
+      - run: python -m pytest tests/test_jobgetter_pass1.py tests/test_jobgetter_pass2.py tests/test_jobgetter_pass21.py tests/test_jobgetter_pass3.py tests/test_jobgetter_pass4.py tests/test_jobgetter_pass5.py tests/test_jobgetter_gui.py -q
         env:
           JOBGETTER_BROWSER_TEST: '1'
 
