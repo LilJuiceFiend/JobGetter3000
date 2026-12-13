@@ -140,6 +140,12 @@ def seed(conn, cfg, seed_file=None):
         # Initial priority is only a seed hint, not a claim of current relevance.
         conn.execute("UPDATE discovery_sources SET relevance=MAX(relevance,0.25) WHERE provider=? AND token=? AND attempts=0",
                      (provider, token))
+    from applypilot.discovery.workday import load_employers
+    for key, employer in load_employers().items():
+        host = urlsplit(employer.get("base_url", "")).hostname or ""
+        shard = host.split(".")[1] if host.count(".") >= 3 else ""
+        token = "/".join((employer.get("tenant", ""), shard, employer.get("site_id", "")))
+        added += register(conn, "workday", token, employer.get("name"), "upstream Workday registry")
     for item in opts.get("public_boards") or []:
         added += register(conn, item["provider"], item["token"], item.get("name"), "local configuration")
     # Scores update priority using real match history; avoid assuming every new posting is relevant.
@@ -159,9 +165,10 @@ def seed(conn, cfg, seed_file=None):
     return added
 
 
-def due(conn, limit, approved=(), now=None, *, board_names=None):
+def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=()):
     now = time.time() if now is None else now
     allowed = set(AUTO) | (set(approved) & OPTIONAL) if board_names is None else set(board_names)
+    allowed -= set(disabled)
     if not allowed or limit <= 0:
         return []
     slots = ",".join("?" for _ in allowed)
