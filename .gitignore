@@ -49,3 +49,7 @@ launcher-logs/
 benchmark-*.json
 
 .venv-jobgetter/
+
+# Entire local deployment is private, including backups and credentials.
+/deployment/
+/source/
