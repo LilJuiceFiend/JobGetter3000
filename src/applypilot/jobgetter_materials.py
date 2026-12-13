@@ -59,7 +59,7 @@ def main():
             print(json.dumps({"approval": "missing_or_invalid", "error_type": type(exc).__name__}))
             return 1
         print(json.dumps({"approval_id": approval[0], **audit_materials(conn, root, args.min_score),
-                          "application_execution": "disabled_pending_pass4"}, indent=2))
+                          "application_execution": "separate_reviewed_application_workflow"}, indent=2))
     else:
         conn = init_db()
         initialize(conn)
@@ -71,7 +71,7 @@ def main():
             parser.error("No current verified material bundle")
         print(json.dumps({"bundle_id": bundle["bundle_id"], "manifest": bundle["manifest"],
                           "paths": {k: str(v) for k,v in bundle["paths"].items()},
-                          "application_execution": "disabled_pending_pass4"}, indent=2))
+                          "application_execution": "separate_reviewed_application_workflow"}, indent=2))
     return 0
 
 
