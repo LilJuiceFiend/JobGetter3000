@@ -116,7 +116,9 @@ def build_bundle(root, job, approval=None, renderer=render):
     fallback_reason = "no approved reordering needed"
     if candidate.splitlines() != original_text.splitlines():
         try:
-            _, base_pages = valid_pdf(original_pdf)
+            base_text, base_pages = valid_pdf(original_pdf)
+            if compact(base_text) != compact(original_text):
+                raise ValueError("Original PDF and text do not match for safe reordering")
             pdf = render_checked(candidate, renderer, min(3, max(2, base_pages)))
             text, mode, fallback_reason = candidate, "reordered", None
         except Exception as exc:
@@ -183,8 +185,9 @@ def verify_bundle(root, job, bundle_id, approval=None):
         if paths["resume.pdf"].read_bytes() != pdf:
             raise ValueError("Original resume PDF was changed")
     else:
+        base_text, base_pages = valid_pdf(pdf)
         actual, pages = valid_pdf(paths["resume.pdf"].read_bytes())
-        if compact(actual) != compact(candidate) or pages > 3:
+        if compact(base_text) != compact(original) or compact(actual) != compact(candidate) or pages > min(3, max(2, base_pages)):
             raise ValueError("Reordered PDF does not match approved text")
     if "cover.pdf" in paths:
         actual, pages = valid_pdf(paths["cover.pdf"].read_bytes())
