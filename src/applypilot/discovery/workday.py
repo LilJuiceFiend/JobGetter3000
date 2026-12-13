@@ -209,6 +209,8 @@ def search_employer(
             data = workday_search(employer, search_text, limit=page_size, offset=offset)
         except Exception as e:
             log.error("%s: API error at offset %d: %s", employer["name"], offset, e)
+            if not all_jobs:
+                raise
             break
 
         if total is None:
@@ -221,7 +223,12 @@ def search_employer(
 
         for j in postings:
             loc = j.get("locationsText", "")
-            if location_filter and accept_locs is not None and reject_locs is not None:
+            from applypilot.jobgetter_router import enabled
+            if enabled():
+                from applypilot.jobgetter_policy import assess, load_policy
+                if assess({"title": j.get("title"), "location": loc}, load_policy())["state"] == "reject":
+                    continue
+            elif location_filter and accept_locs is not None and reject_locs is not None:
                 if not _location_ok(loc, accept_locs, reject_locs):
                     continue
 
@@ -367,6 +374,12 @@ def _process_one(
         return {"employer": emp["name"], "query": search_text,
                 "found": 0, "new": 0, "existing": 0}
 
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        conn = get_connection()
+        existing = {row[0] for row in conn.execute("SELECT url FROM jobs UNION SELECT application_url FROM jobs")}
+        jobs = [j for j in jobs if f"{emp['base_url']}/{emp['site_id']}{j['external_path']}" not in existing]
+        jobs = jobs[:30]
     try:
         jobs = fetch_details(emp, jobs)
     except Exception as e:
@@ -491,6 +504,11 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
         return {"found": 0, "new": 0, "existing": 0, "queries": 0}
 
     search_cfg = config.load_search_config()
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        opts = search_cfg.get("jobgetter", {})
+        keys = opts.get("workday_employers", ["fis", "mastercard", "paypal", "motorola", "thomson_reuters", "adobe", "servicenow", "cisco"])
+        employers = {k: employers[k] for k in dict.fromkeys(keys) if k in employers}
     queries_cfg = search_cfg.get("queries", [])
     accept_locs, reject_locs = _load_location_filter(search_cfg)
 
@@ -505,6 +523,9 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
     if not queries:
         log.warning("No search queries configured in searches.yaml.")
         return {"found": 0, "new": 0, "existing": 0, "queries": 0}
+
+    if enabled():
+        queries = list(dict.fromkeys(queries))[:max(0, min(5, int(opts.get("max_workday_queries", 2))))]
 
     proxy = search_cfg.get("proxy")
     if proxy:
