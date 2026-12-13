@@ -210,6 +210,8 @@ def _run_one_search(
     other_sites = [si for si in sites if si != "glassdoor"]
 
     all_dfs = []
+    source_errors = 0
+    access_blocked = False
 
     # Run non-Glassdoor sites with original location
     if other_sites:
@@ -234,9 +236,11 @@ def _run_one_search(
             all_dfs.append(df)
         except Exception as e:
             log.error("[%s] (non-gd): %s", label, e)
+            source_errors += 1
+            access_blocked = any(k in str(e).lower() for k in ("429", "403", "too many requests", "forbidden"))
 
     # Run Glassdoor separately with simplified location
-    if has_glassdoor:
+    if has_glassdoor and not access_blocked:
         gd_kwargs = {
             "site_name": ["glassdoor"],
             "search_term": s["query"],
@@ -255,10 +259,12 @@ def _run_one_search(
             all_dfs.append(gd_df)
         except Exception as e:
             log.error("[%s] (glassdoor): %s", label, e)
+            source_errors += 1
+            access_blocked = any(k in str(e).lower() for k in ("429", "403", "too many requests", "forbidden"))
 
     if not all_dfs:
         log.error("[%s]: all sites failed", label)
-        return {"new": 0, "existing": 0, "errors": 1, "filtered": 0, "total": 0, "label": label}
+        return {"new": 0, "existing": 0, "errors": max(1, source_errors), "blocked": access_blocked, "filtered": 0, "total": 0, "label": label}
 
     import pandas as pd
     import warnings
@@ -268,7 +274,7 @@ def _run_one_search(
 
     if len(df) == 0:
         log.info("[%s] 0 results", label)
-        return {"new": 0, "existing": 0, "errors": 0, "filtered": 0, "total": 0, "label": label}
+        return {"new": 0, "existing": 0, "errors": source_errors, "blocked": access_blocked, "filtered": 0, "total": 0, "label": label}
 
     # Filter by location before storing
     before = len(df)
@@ -277,7 +283,7 @@ def _run_one_search(
         from applypilot.jobgetter_policy import assess, load_policy
         policy = load_policy()
         def acceptable(row):
-            location = str(row.get("location", "") or "")
+            location = str(row.get("location", ""))
             if location in ("nan", "<NA>"):
                 location = ""
             if str(row.get("is_remote", "")).lower() == "true":
@@ -299,7 +305,7 @@ def _run_one_search(
         msg += f", {filtered} filtered (location)"
     log.info(msg)
 
-    return {"new": new, "existing": existing, "errors": 0, "filtered": filtered, "total": before, "label": label}
+    return {"new": new, "existing": existing, "errors": source_errors, "blocked": access_blocked, "filtered": filtered, "total": before, "label": label}
 
 
 # -- Single query search -----------------------------------------------------
@@ -383,8 +389,11 @@ def _full_crawl(
     max_retries: int = 2,
 ) -> dict:
     """Run all search queries from search config across all locations."""
+    from applypilot.jobgetter_router import enabled
     if sites is None:
-        sites = ["indeed", "linkedin", "zip_recruiter"]
+        sites = ["indeed", "google"] if enabled() else ["indeed", "linkedin", "zip_recruiter"]
+    if not sites:
+        return {"new": 0, "existing": 0, "errors": 0, "queries": 0}
 
     # Build search combinations from config
     queries = search_cfg.get("queries", [])
@@ -420,8 +429,6 @@ def _full_crawl(
         searches = list(unique.values())[:max(0, min(60, int(opts.get("max_board_queries", 12))))]
         max_retries = 0
         results_per_site = min(results_per_site, 30)
-        if not sites:
-            sites = ["indeed", "google"]
     proxy_config = parse_proxy(proxy) if proxy else None
 
     log.info("Full crawl: %d search combinations", len(searches))
@@ -448,6 +455,9 @@ def _full_crawl(
         total_new += result["new"]
         total_existing += result["existing"]
         total_errors += result["errors"]
+        if enabled() and result.get("blocked"):
+            log.warning("JobSpy access restriction reported; stopping crawl for this run")
+            break
 
         if completed % 5 == 0 or completed == len(searches):
             log.info("Progress: %d/%d queries done (%d new, %d dupes, %d errors)",
@@ -465,7 +475,7 @@ def _full_crawl(
         "existing": total_existing,
         "errors": total_errors,
         "db_total": db_total,
-        "queries": len(searches),
+        "queries": completed,
     }
 
 
