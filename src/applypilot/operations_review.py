@@ -87,7 +87,13 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None})
-    return {"counts":counts,"jobs":result,"shown":len(result)}
+    incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
+        AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
+    missing_count=conn.execute("SELECT COUNT(*) FROM jobs WHERE "+incomplete_where).fetchone()[0]
+    incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location FROM jobs WHERE "+
+                 incomplete_where+" ORDER BY discovered_at DESC,url LIMIT ?",(min(20,limit),))]
+    return {"counts":counts,"jobs":result,"shown":len(result),
+            "incomplete_count":missing_count,"incomplete_sample":incomplete}
 
 
 def report_html(report):
@@ -103,6 +109,9 @@ def report_html(report):
     jobs=table(["Job","Fit","Location","Salary","Next step"],[
         [link(j.get("application_url") or j["url"],j["title"]),esc(j["score"]),esc(j["location"]),
          esc(j["salary"] or "Not disclosed"),esc(j["reason"])] for j in inventory.get("jobs",[])])
+    incomplete=table(["Unscored posting","Source","Location"],[
+        [link(j.get("application_url") or j["url"],j["title"]),esc(j["site"]),esc(j["location"])]
+        for j in inventory.get("incomplete_sample",[])])
     ledger_data=report.get("applications",{})
     holds=table(["Attempt","State","Job"],[[esc(x["id"]),esc(x["state"]),link(x["job_url"],"Posting")]
         for x in ledger_data.get("unresolved",[])])
@@ -122,9 +131,10 @@ th{background:#e8eef5}a{color:#145a9b}.note{padding:12px;background:#fff4d6}
         "<p>Local day: "+esc(report.get("day"))+" | Run: "+esc(report.get("state"))+"</p>"
         "<p class='note'>This report is a local snapshot. No applications are submitted by the daily runner. "
         "Inspection eligibility is not approval to submit. Use the guarded review command.</p>"
-        "<h2>Run stages</h2>"+stages+"<h2>Daily budgets</h2>"+budget+
+        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily budgets</h2>"+budget+
         "<h2>Review queue</h2><p>"+esc(json.dumps(inventory.get("counts",{})))+"</p>"+jobs+
-        "<h2>Application ledger</h2><p>"+esc(json.dumps(ledger_data.get("counts",{})))+"</p>"+holds+
+        "<h2>Incomplete listing inventory</h2><p>"+esc(inventory.get("incomplete_count",0))+" postings lack descriptions; showing a limited sample for manual follow-up.</p>"+incomplete+
+        "<h2>Application ledger (all recorded attempts)</h2><p>"+esc(json.dumps(ledger_data.get("counts",{})))+"</p>"+holds+
         "<h2>Actual discovery coverage</h2>"+source_rows+
         "<p>Registered sources are candidates, not verified current openings.</p></body></html>")
 
