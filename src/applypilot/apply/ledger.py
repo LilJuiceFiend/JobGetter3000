@@ -52,6 +52,11 @@ def find_conflict(conn, job):
 def reserve(conn, job, bundle_id, route_key):
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if bundle_id is not None:
+            from applypilot.materials import posting_hash
+            row = conn.execute("SELECT * FROM jobs WHERE url=?", (job["url"],)).fetchone()
+            if not row or posting_hash(dict(row)) != posting_hash(job) or row["fit_score"] != job.get("fit_score") or row["apply_status"] not in (None,"failed"):
+                raise ValueError("Job changed before reservation")
         conflict = find_conflict(conn, job)
         if conflict:
             raise ValueError(conflict)
