@@ -703,7 +703,8 @@ def _run_detail_scraper(
     Returns aggregate stats dict.
     """
     skip_filter = " AND ".join(f"site != '{s}'" for s in SKIP_DETAIL_SITES)
-    where = f"WHERE detail_scraped_at IS NULL AND {skip_filter}"
+    from applypilot.jobgetter_triage import active_condition
+    where = f"WHERE detail_scraped_at IS NULL AND {skip_filter} AND {active_condition()}"
     rows = conn.execute(
         f"SELECT url, title, site FROM jobs {where} ORDER BY site"
     ).fetchall()
@@ -887,6 +888,11 @@ def run_enrichment(limit: int = 100, workers: int = 1) -> dict:
         if sample and not sample[0].startswith("http"):
             updated = resolve_wttj_urls(conn)
             log.info("WTTJ: %d URLs updated", updated)
+
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_triage import triage
+        log.info("Pre-enrichment triage: %s", triage(conn))
 
     # Run the detail scraper
     stats = _run_detail_scraper(conn, max_per_site=limit, workers=workers)
