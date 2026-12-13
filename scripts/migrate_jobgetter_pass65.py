@@ -157,12 +157,31 @@ def migrate(source, data, backup, initialize=True):
     print("Application attempt allowance is zero; original installation was not modified.")
 
 
+def verify_backup(backup):
+    backup = Path(backup).absolute()
+    reject_links(backup)
+    manifest = backup / "backup-manifest.json"
+    expected = json.loads(manifest.read_text(encoding="utf-8"))
+    actual = inventory(backup)
+    actual.pop(manifest.name)
+    if actual != expected:
+        raise ValueError("Backup manifest verification failed")
+    return True
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("source", "data", "backup"):
-        p.add_argument("--" + name, type=Path, required=True)
-    p.add_argument("--confirm-closed", action="store_true", required=True)
+        p.add_argument("--" + name, type=Path)
+    p.add_argument("--confirm-closed", action="store_true")
+    p.add_argument("--verify-backup", action="store_true")
     args = p.parse_args()
+    if args.verify_backup and args.backup:
+        verify_backup(args.backup)
+        print("Backup manifest verified.")
+        return
+    if not all((args.source, args.data, args.backup, args.confirm_closed)):
+        p.error("Migration requires source, data, backup and --confirm-closed")
     migrate(args.source, args.data, args.backup)
 
 
