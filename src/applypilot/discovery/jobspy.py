@@ -65,7 +65,9 @@ def _scrape_with_retry(kwargs: dict, max_retries: int = 2, backoff: float = 5.0)
             return scrape_jobs(**kwargs)
         except Exception as e:
             err = str(e).lower()
-            transient = any(k in err for k in ("timeout", "429", "proxy", "connection", "reset", "refused"))
+            if any(k in err for k in ("429", "403", "too many requests", "forbidden")):
+                raise  # Do not retry access restrictions.
+            transient = any(k in err for k in ("timeout", "proxy", "connection", "reset", "refused"))
             if transient and attempt < max_retries:
                 wait = backoff * (attempt + 1)
                 log.warning("Retry %d/%d in %.0fs: %s", attempt + 1, max_retries, wait, e)
@@ -151,7 +153,7 @@ def store_jobspy_results(conn: sqlite3.Connection, df, source_label: str) -> tup
         is_remote = row.get("is_remote", False)
 
         site_label = f"{site_name}"
-        if is_remote:
+        if str(is_remote).lower() == "true":
             location_str = f"{location_str} (Remote)" if location_str else "Remote"
 
         strategy = "jobspy"
@@ -270,10 +272,23 @@ def _run_one_search(
 
     # Filter by location before storing
     before = len(df)
-    df = df[df.apply(lambda row: _location_ok(
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_policy import assess, load_policy
+        policy = load_policy()
+        def acceptable(row):
+            location = str(row.get("location", "") or "")
+            if location in ("nan", "<NA>"):
+                location = ""
+            if str(row.get("is_remote", "")).lower() == "true":
+                location += " Remote"
+            return assess({"title": row.get("title"), "location": location}, policy)["state"] != "reject"
+        df = df[df.apply(acceptable, axis=1)]
+    else:
+        df = df[df.apply(lambda row: _location_ok(
         str(row.get("location", "")) if str(row.get("location", "")) != "nan" else None,
-        accept_locs, reject_locs,
-    ), axis=1)]
+            accept_locs, reject_locs,
+        ), axis=1)]
     filtered = before - len(df)
 
     conn = get_connection()
@@ -374,7 +389,8 @@ def _full_crawl(
     # Build search combinations from config
     queries = search_cfg.get("queries", [])
     locs = search_cfg.get("locations", [])
-    defaults = search_cfg.get("defaults", {})
+    defaults = dict(search_cfg.get("defaults", {}))
+    defaults.setdefault("country_indeed", search_cfg.get("country", "usa").lower())
     glassdoor_map = search_cfg.get("glassdoor_location_map", {})
     accept_locs, reject_locs = _load_location_config(search_cfg)
 
@@ -393,6 +409,19 @@ def _full_crawl(
                 "tier": q.get("tier", 0),
             })
 
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        opts = search_cfg.get("jobgetter", {})
+        searches = sorted(searches, key=lambda item: item.get("tier", 99))
+        unique = {}
+        for item in searches:
+            key = (item["query"].casefold().strip(), item["location"].casefold().strip(), item["remote"])
+            unique.setdefault(key, item)
+        searches = list(unique.values())[:max(0, min(60, int(opts.get("max_board_queries", 12))))]
+        max_retries = 0
+        results_per_site = min(results_per_site, 30)
+        if not sites:
+            sites = ["indeed", "google"]
     proxy_config = parse_proxy(proxy) if proxy else None
 
     log.info("Full crawl: %d search combinations", len(searches))
@@ -414,6 +443,8 @@ def _full_crawl(
             accept_locs, reject_locs, glassdoor_map,
         )
         completed += 1
+        if enabled():
+            time.sleep(2)
         total_new += result["new"]
         total_existing += result["existing"]
         total_errors += result["errors"]
@@ -461,7 +492,7 @@ def run_discovery(cfg: dict | None = None) -> dict:
         return {"new": 0, "existing": 0, "errors": 0, "db_total": 0, "queries": 0}
 
     proxy = cfg.get("proxy")
-    sites = cfg.get("sites")
+    sites = cfg.get("boards") if "boards" in cfg else cfg.get("sites")
     results_per_site = cfg.get("defaults", {}).get("results_per_site", 100)
     hours_old = cfg.get("defaults", {}).get("hours_old", 72)
     tiers = cfg.get("tiers")
