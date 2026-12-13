@@ -342,6 +342,16 @@ def get_stats(conn: sqlite3.Connection | None = None) -> dict:
         "AND application_url IS NOT NULL"
     ).fetchone()[0]
 
+    if enabled():
+        stats["legacy_tailored"] = stats["tailored"]
+        stats["legacy_cover_letters"] = stats["with_cover_letter"]
+        stats["ready_to_apply"] = 0  # Pass 4 must explicitly authorize submission.
+        stats["tailored"] = 0
+        stats["with_cover_letter"] = 0
+        stats["material_records"] = 0
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobgetter_materials'").fetchone():
+            stats["material_records"] = conn.execute("SELECT COUNT(DISTINCT job_url) FROM jobgetter_materials").fetchone()[0]
+
     return stats
 
 
@@ -429,6 +439,9 @@ def get_jobs_by_stage(conn: sqlite3.Connection | None = None,
         where += " AND fit_score >= ?"
         params.append(min_score)
 
+    from applypilot.jobgetter_router import enabled
+    if enabled() and stage in ("pending_apply", "pending_tailor"):
+        return []  # Legacy queue is not the verified-materials queue.
     if stage in ("pending_detail", "pending_score", "pending_tailor", "pending_apply"):
         from applypilot.jobgetter_triage import active_condition
         where += " AND " + active_condition()

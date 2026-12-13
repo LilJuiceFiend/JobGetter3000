@@ -285,6 +285,10 @@ def status() -> None:
     summary.add_row("Tailored resumes", str(stats["tailored"]))
     summary.add_row("Pending tailoring (7+)", str(stats["untailored_eligible"]))
     summary.add_row("Cover letters", str(stats["with_cover_letter"]))
+    if "material_records" in stats:
+        summary.add_row("Material bundle records (audit separately)", str(stats["material_records"]))
+        summary.add_row("Legacy resumes (not trusted)", str(stats["legacy_tailored"]))
+        summary.add_row("Legacy covers (not trusted)", str(stats["legacy_cover_letters"]))
     summary.add_row("Ready to apply", str(stats["ready_to_apply"]))
     summary.add_row("Applied", str(stats["applied"]))
     summary.add_row("Apply errors", str(stats["apply_errors"]))

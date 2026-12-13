@@ -369,6 +369,9 @@ def tailor_resume(
     Returns:
         (tailored_text, report) where report contains validation details.
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        raise RuntimeError("Free-form resume rewriting disabled in JobGetter mode")
     job_text = (
         f"TITLE: {job['title']}\n"
         f"COMPANY: {job['site']}\n"
@@ -467,6 +470,10 @@ def run_tailoring(min_score: int = 7, limit: int = 20,
     Returns:
         {"approved": int, "failed": int, "errors": int, "elapsed": float}
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.materials import run_materials
+        return run_materials(min_score, limit)
     profile = load_profile()
     resume_text = RESUME_PATH.read_text(encoding="utf-8")
     conn = get_connection()

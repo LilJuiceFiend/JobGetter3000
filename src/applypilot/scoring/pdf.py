@@ -371,6 +371,9 @@ def convert_to_pdf(
     Returns:
         Path to the generated PDF (or HTML) file.
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        raise RuntimeError("Use verified material bundles instead of legacy PDF conversion")
     text_path = Path(text_path)
     text = text_path.read_text(encoding="utf-8")
     resume = parse_resume(text)
@@ -402,6 +405,13 @@ def batch_convert(limit: int = 50) -> int:
     Returns:
         Number of PDFs generated.
     """
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.materials import audit_materials
+        result = audit_materials()
+        if result["errors"]:
+            raise RuntimeError("Material integrity audit failed")
+        return result["verified"]
     if not TAILORED_DIR.exists():
         log.warning("Tailored directory does not exist: %s", TAILORED_DIR)
         return 0
