@@ -164,6 +164,20 @@ def apply(
     from applypilot.config import check_tier, PROFILE_PATH as _profile_path
     from applypilot.database import get_connection
 
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_apply import main as guarded_apply
+        if mark_applied or mark_failed or reset_failed or gen or continuous or workers != 1 or limit not in (None, 1):
+            console.print("[yellow]Use python -m applypilot.jobgetter_apply for manual records, reconciliation and guarded single-job applications.[/yellow]")
+            raise typer.Exit(code=1)
+        if not url:
+            args = ["queue", "--min-score", str(min_score)]
+        else:
+            args = ["inspect" if dry_run else "submit", "--url", url, "--min-score", str(min_score)]
+            if headless:
+                args.append("--headless")
+        raise typer.Exit(code=guarded_apply(args))
+
     # --- Utility modes (no Chrome/Claude needed) ---
 
     if mark_applied:
@@ -185,11 +199,6 @@ def apply(
         return
 
     # --- Full apply mode ---
-    from applypilot.jobgetter_router import enabled
-    if enabled():
-        console.print("[red]Browser application execution is disabled in JobGetter development mode pending Pass 4.[/red]")
-        raise typer.Exit(code=1)
-
     # Check 1: Tier 3 required (Claude Code CLI + Chrome)
     check_tier(3, "auto-apply")
 
