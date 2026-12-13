@@ -1,7 +1,7 @@
 name: JobGetter offline regression
 on:
   pull_request:
-    branches: [main, 'chatgpt/pass-2-intelligent-discovery', 'chatgpt/pass-5-operational-workflow']
+    branches: [main, 'chatgpt/pass-2-intelligent-discovery', 'chatgpt/pass-5-operational-workflow', 'chatgpt/pass-6.3-materials-handoff']
 permissions:
   contents: read
 jobs:

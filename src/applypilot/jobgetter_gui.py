@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 import yaml
 
-from applypilot import operations, operations_budget as budget, operations_review as review
+from applypilot import operations, operations_budget as budget, operations_review as review, preferences
 from applypilot.apply import approved_answers, ledger, workflow
 from applypilot.config import load_env, load_profile, load_search_config, SEARCH_CONFIG_PATH, RESUME_PATH, RESUME_PDF_PATH
 from applypilot.jobgetter_router import enabled
@@ -153,6 +153,18 @@ def create_app(token,port,controller=None):
             review.decide(conn,body["url"],body["decision"],body.get("until"))
             return {"status":"saved"}
         ctl.short_action("decision",action)
+        return {"status":"started"}
+
+    @app.post("/api/match-feedback")
+    def match_feedback(body:dict):
+        url=body.get("url")
+        if not isinstance(url,str) or not url or len(url)>4000:
+            raise ValueError()
+        def action(conn):
+            job=workflow.job_for(conn,url)
+            preferences.record(conn,job,body.get("rating"),body.get("note",""),body.get("posting_hash"))
+            return {"status":"feedback_saved"}
+        ctl.short_action("match_feedback",action)
         return {"status":"started"}
 
     @app.post("/api/manual")
