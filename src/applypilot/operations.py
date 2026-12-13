@@ -34,7 +34,16 @@ def default_stages(conn,cfg,opts):
         r=run_scoring(limit=n)
         return {"actual":r["scored"]+r["errors"],"scored":r["scored"],"errors":r["errors"],"elapsed":r["elapsed"]}
     def materials(n):
-        r=run_materials(opts["min_score"],n,conn)
+        review.initialize(conn)
+        ledger.initialize(conn)
+        from applypilot.materials import posting_hash
+        def allowed(job):
+            if ledger.find_conflict(conn,job):
+                return False
+            row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
+                             (job["url"],posting_hash(job))).fetchone()
+            return not row or not (row["decision"]=="dismiss" or (row["decision"]=="defer" and row["until_day"]>budget.day()))
+        r=run_materials(opts["min_score"],n,conn,job_filter=allowed)
         return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
     return {"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 
