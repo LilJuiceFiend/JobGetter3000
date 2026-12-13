@@ -47,3 +47,5 @@ jobgetter-private/
 *.db-*
 launcher-logs/
 benchmark-*.json
+
+.venv-jobgetter/
