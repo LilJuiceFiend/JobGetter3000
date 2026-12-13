@@ -203,6 +203,13 @@ def search_employer(
     page_size = 20
     max_pages = 25  # Cap at 500 results
     total = None
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        from applypilot.jobgetter_policy import assess, load_policy
+        policy = load_policy()
+        max_pages = 3
+    else:
+        policy = None
 
     while True:
         try:
@@ -223,10 +230,8 @@ def search_employer(
 
         for j in postings:
             loc = j.get("locationsText", "")
-            from applypilot.jobgetter_router import enabled
-            if enabled():
-                from applypilot.jobgetter_policy import assess, load_policy
-                if assess({"title": j.get("title"), "location": loc}, load_policy())["state"] == "reject":
+            if policy is not None:
+                if assess({"title": j.get("title"), "location": loc}, policy)["state"] == "reject":
                     continue
             elif location_filter and accept_locs is not None and reject_locs is not None:
                 if not _location_ok(loc, accept_locs, reject_locs):
@@ -538,6 +543,7 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
     grand_new = 0
     grand_existing = 0
     grand_found = 0
+    grand_errors = 0
 
     for i, query in enumerate(queries, 1):
         log.info("Query %d/%d: \"%s\"", i, len(queries), query)
@@ -552,12 +558,14 @@ def run_workday_discovery(employers: dict | None = None, workers: int = 1) -> di
         grand_new += result["new"]
         grand_existing += result["existing"]
         grand_found += result["found"]
+        grand_errors += result.get("errors", 0)
 
     log.info("Workday crawl done: %d found, %d new, %d existing across %d queries x %d employers",
              grand_found, grand_new, grand_existing, len(queries), len(employers))
 
     return {
         "found": grand_found,
+        "errors": grand_errors,
         "new": grand_new,
         "existing": grand_existing,
         "queries": len(queries),
