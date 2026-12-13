@@ -194,3 +194,108 @@ def test_cover_style_is_less_formal_and_claim_preserving():
     assert not ids and "I'd welcome" in brief
     hello,_=cover_text(JOB,{**library,"cover_style":"hello"})
     assert hello.startswith("Hello,")
+
+
+def test_cancel_and_confirmed_submission(db,approved,tmp_path,monkeypatch):
+    import applypilot.jobgetter_policy as policy
+    monkeypatch.setattr(policy,"load_policy",lambda:Policy())
+    monkeypatch.setattr(workflow,"load_policy",lambda:Policy())
+    insert(db)
+    root=approved[0]
+    answer_root=tmp_path/"answers"
+    aa.approve(answer_root,ANSWERS)
+    assert run_materials(8,20,db,root,make_pdf)["approved"]==1
+    events=[]
+    class Browser:
+        def __init__(self,*a,**kw): pass
+        def __enter__(self): return self
+        def __exit__(self,*a): pass
+        def inspect(self): return form_snapshot()
+        def fill(self,*a): events.append("fill")
+        def submit(self,*a):
+            assert ledger.report(db)["counts"].get("submitting")==1
+            events.append("submit")
+            return True
+    def handler(req):
+        return httpx.Response(200,json={"id":12345,"title":"Software Developer",
+            "absolute_url":URL,"location":{"name":"Remote US"},"content":DESC})
+    kwargs={"material_root":root,"answer_root":answer_root,"browser_factory":Browser,
+            "display":lambda _:None,"live_submit":True}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result=workflow.inspect_or_submit(db,URL,client=client,confirm=lambda _:"cancel",**kwargs)
+        assert result["status"]=="cancelled" and not events
+        assert not ledger.report(db)["counts"]
+        result=workflow.inspect_or_submit(db,URL,client=client,confirm=lambda _:"SUBMIT 12345",**kwargs)
+        assert result["status"]=="submitted" and events==["fill","submit"]
+        assert ledger.report(db)["counts"]=={"submitted":1}
+        assert db.execute("SELECT apply_status FROM jobs WHERE url=?",(URL,)).fetchone()[0]=="applied"
+
+
+def test_network_gate_single_exact_post_and_redirect():
+    browser=NativeBrowser(ROUTE,headless=True)
+    class Req:
+        method="POST"
+        url=URL+"/apply"
+        def is_navigation_request(self): return True
+    class Response:
+        status=307
+        headers={"location":"https://evil.example/collect"}
+    class Routed:
+        request=Req()
+        def __init__(self): self.events=[]
+        def abort(self): self.events.append("abort")
+        def fetch(self,**kwargs):
+            assert kwargs["max_redirects"]==0
+            self.events.append("fetch")
+            return Response()
+        def fulfill(self,**kwargs): self.events.append("fulfill")
+    first=Routed()
+    browser._intercept(first)
+    assert first.events==["abort"] and browser.post_count==0
+    browser.allow_post=True
+    second=Routed()
+    browser._intercept(second)
+    assert second.events==["fetch","abort"] and browser.post_count==1
+    third=Routed()
+    browser._intercept(third)
+    assert third.events==["abort"]
+
+
+def test_browser_native_form_mocked_network(tmp_path):
+    """Actual Chromium interaction against synthetic responses, no live employer."""
+    from playwright.sync_api import Error
+    import os
+    from applypilot.materials_claims import sha
+    if os.getenv("JOBGETTER_BROWSER_TEST")!="1":
+        pytest.skip("Enable after installing Chromium; CI enables this fixture")
+    pdf=tmp_path/"resume.pdf"
+    pdf.write_bytes(make_pdf(TEXT))
+    cover=tmp_path/"cover.txt"
+    cover.write_text("Hello",encoding="utf-8")
+    bundle={"paths":{"resume.pdf":pdf,"cover.txt":cover},
+            "manifest":{"files":{"resume.pdf":sha(pdf.read_bytes())}}}
+    html="""<html><body><h1>Example role</h1>
+    <form method="post" action="https://job-boards.greenhouse.io/example/jobs/12345/apply" enctype="multipart/form-data">
+    <label>First name<input name="first_name" required></label>
+    <label>Email<input name="email" type="email" required></label>
+    <label>Resume<input name="resume" type="file" accept=".pdf" required></label>
+    <button type="submit">Submit application</button></form></body></html>"""
+    class FixtureBrowser(NativeBrowser):
+        def _intercept(self,routed):
+            req=routed.request
+            if req.url==URL and req.method=="GET":
+                routed.fulfill(status=200,content_type="text/html",body=html)
+            elif req.url==URL+"/apply" and req.method=="POST" and self.allow_post and not self.post_count:
+                self.post_count+=1
+                self.post_status=200
+                routed.fulfill(status=200,content_type="text/html",body="<h1>Thank you for applying!</h1>")
+            else:
+                routed.abort()
+    with FixtureBrowser(ROUTE,headless=True) as browser:
+        snap=browser.inspect()
+        plan=build_plan(snap,ROUTE,ANSWERS,bundle)
+        assert not plan["blockers"]
+        browser.fill(plan,bundle)
+        assert browser.post_count==0
+        assert browser.submit(plan)
+        assert browser.post_count==1
