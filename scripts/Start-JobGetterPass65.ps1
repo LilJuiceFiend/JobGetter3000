@@ -26,20 +26,12 @@ try {
     $env:JOBGETTER_LOCAL_URL = 'http://127.0.0.1:11434/v1'
     $env:JOBGETTER_LOCAL_MODEL = $settings.model
     $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'browsers'
-    $bootstrap = @'
-import os, runpy, sys
-for key in ("JOBGETTER_CLOUD_SUMMARY","GEMINI_API_KEY","LLM_API_KEY","OPENAI_API_KEY",
-            "LLM_URL","USAJOBS_API_KEY","USAJOBS_EMAIL","ADZUNA_APP_ID","ADZUNA_APP_KEY"):
-    os.environ[key] = ""
-module = sys.argv[1]
-sys.argv = sys.argv[1:]
-runpy.run_module(module, run_name="__main__")
-'@
+    $bootstrap = Join-Path $PSScriptRoot 'launch_jobgetter_pass65.py'
     if ($Benchmark) {
         $baseline = Join-Path $root 'backup\sqlite\applypilot.db'
-        & $exe -I -c $bootstrap applypilot.jobgetter_benchmark --db $baseline --limit 20
+        & $exe -I $bootstrap applypilot.jobgetter_benchmark --db $baseline --limit 20
     } else {
-        & $exe -I -c $bootstrap applypilot.jobgetter_gui
+        & $exe -I $bootstrap applypilot.jobgetter_gui
     }
     $code = $LASTEXITCODE
 } catch {
