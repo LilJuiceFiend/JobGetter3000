@@ -1,0 +1,140 @@
+"""JobGetter3000 one-run orchestration. No submission or credential prompts."""
+from pathlib import Path
+import logging
+
+from applypilot import operations_budget as budget, operations_review as review
+from applypilot.apply import ledger
+from applypilot.config import APP_DIR, load_search_config
+from applypilot.database import init_db,get_stats
+from applypilot.discovery import registry
+from applypilot.jobgetter_triage import triage
+from applypilot.materials import run_materials,root_path
+from applypilot.materials_claims import load_approval
+
+log=logging.getLogger(__name__)
+
+
+def operation_root():
+    return APP_DIR/"jobgetter-private"/"operations"
+
+
+def default_stages(conn,cfg,opts):
+    from applypilot.discovery.scheduler import discover
+    from applypilot.operations_enrichment import enrich
+    from applypilot.scoring.scorer import run_scoring
+    def discovery(n):
+        r=discover(cfg,conn)
+        return {"actual":int(bool(r["attempted"])),"errors":r["errors"],
+                "attempted":r["attempted"],"succeeded":r["succeeded"],"new":r["new"],"filtered":r["filtered"],
+                "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"]}
+    def enrichment(n):
+        triage(conn)
+        return enrich(conn,n)
+    def scoring(n):
+        r=run_scoring(limit=n)
+        return {"actual":r["scored"]+r["errors"],"scored":r["scored"],"errors":r["errors"],"elapsed":r["elapsed"]}
+    def materials(n):
+        review.initialize(conn)
+        ledger.initialize(conn)
+        from applypilot.materials import posting_hash
+        def allowed(job):
+            if ledger.find_conflict(conn,job):
+                return False
+            row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
+                             (job["url"],posting_hash(job))).fetchone()
+            return not row or not (row["decision"]=="dismiss" or (row["decision"]=="defer" and row["until_day"]>budget.day()))
+        r=run_materials(opts["min_score"],n,conn,job_filter=allowed)
+        return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
+    return {"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
+
+
+def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answer_root=None):
+    registry.initialize(conn)
+    ledger.initialize(conn)
+    coverage=registry.coverage(conn,cfg.get("jobgetter",{}).get("approved_ats",[]))
+    # Registry coverage may include recognizable sources which are not enabled.
+    # Keep actual attempted/successful counters distinct from candidates.
+    last=conn.execute("SELECT report FROM discovery_runs WHERE ended IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    if last:
+        import json
+        coverage["latest_discovery_run"]=json.loads(last[0])
+    stats=get_stats(conn)
+    return {"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
+            "stages":stages,"budgets":budget.usage(conn,cfg,date),
+            "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","applied","material_records","legacy_tailored")},
+            "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
+            "applications":ledger.report(conn),"discovery":coverage,
+            "application_execution":"never performed by daily runner"}
+
+
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print):
+    from applypilot.jobgetter_router import enabled
+    if not enabled():
+        raise ValueError("Set JOBGETTER_ROUTING=1")
+    cfg=cfg if cfg is not None else load_search_config()
+    opts=budget.settings(cfg)
+    directory=Path(directory) if directory is not None else operation_root()
+    with budget.process_lock(directory/"operation.lock"):
+        conn=conn if conn is not None else init_db()
+        budget.initialize(conn)
+        ident,date=budget.start_run(conn)
+        results={}
+        state="complete"
+        try:
+            using_default = stages is None
+            stages=stages if stages is not None else default_stages(conn,cfg,opts)
+            for kind in ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs"):
+                if kind=="scoring_jobs" and using_default:
+                    from applypilot.config import RESUME_PATH
+                    if not RESUME_PATH.is_file():
+                        results[kind]={"state":"resume_required","actual":0}
+                        state="partial"
+                        notify("Scoring: original resume.txt required.")
+                        continue
+                if kind=="material_jobs":
+                    try:
+                        load_approval(material_root or root_path())
+                    except Exception:
+                        results[kind]={"state":"approval_required","actual":0}
+                        state="partial"
+                        notify("Materials: approve your original resume first.")
+                        continue
+                maximum=opts[kind]
+                # One discovery cycle per launcher run; other stages consume
+                # at most their remaining day allowance.
+                count=budget.start_stage(conn,ident,date,kind,maximum,1 if kind=="discovery_runs" else maximum)
+                if count==0:
+                    results[kind]={"state":"budget_exhausted","actual":0}
+                    notify(kind+": daily budget exhausted")
+                    continue
+                notify(kind+": starting (allowance "+str(count)+")")
+                try:
+                    detail=stages[kind](count)
+                    actual=detail.get("actual",detail.get("attempted"))
+                    if type(actual) is not int or not 0<=actual<=count:
+                        raise ValueError("Stage exceeded work reservation or reported invalid counts")
+                    errors=detail.get("errors",0)
+                    status="partial" if errors else "complete"
+                    budget.finish_stage(conn,ident,date,kind,actual,status,detail)
+                    results[kind]={**detail,"state":status,"actual":actual}
+                    if errors:
+                        state="partial"
+                except Exception as exc:
+                    conn.rollback()
+                    # Keep the entire reservation when the stage cannot prove
+                    # which units it consumed. Subsequent stages may use saved work.
+                    detail={"error_type":type(exc).__name__}
+                    budget.finish_stage(conn,ident,date,kind,count,"failed",detail)
+                    results[kind]={**detail,"state":"failed","actual":count}
+                    state="partial"
+                notify(kind+": "+results[kind]["state"])
+            report=build_report(conn,ident,date,state,results,cfg,opts,material_root,answer_root)
+            path=review.write_reports(directory/"reports",report)
+            budget.finish_run(conn,ident,state,report)
+            return report,path
+        except BaseException:
+            conn.rollback()
+            conn.execute("UPDATE jobgetter_operation_stages SET state='interrupted',ended=? WHERE run_id=? AND state='running'",(budget.stamp(),ident))
+            conn.commit()
+            budget.finish_run(conn,ident,"interrupted",{"stages":results})
+            raise

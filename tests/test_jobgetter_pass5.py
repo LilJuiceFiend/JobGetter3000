@@ -1,0 +1,126 @@
+"""Pass 5 offline operational regression tests."""
+import json
+from pathlib import Path
+import pytest
+import httpx
+from applypilot import operations,operations_budget as b,operations_review as r
+from applypilot.apply import ledger,workflow
+from applypilot.database import init_db,close_connection
+from applypilot.jobgetter_policy import Policy
+from test_jobgetter_pass3 import approved,make_pdf
+from test_jobgetter_pass4 import POST,URL,DESC,ROUTE,insert
+
+
+@pytest.fixture
+def db(tmp_path,monkeypatch):
+    monkeypatch.setenv("JOBGETTER_ROUTING","1")
+    import applypilot.jobgetter_policy as policy
+    monkeypatch.setattr(policy,"load_policy",lambda:Policy())
+    path=tmp_path/"jobs.db"
+    conn=init_db(path)
+    b.initialize(conn)
+    workflow.setup(conn)
+    yield conn
+    close_connection(path)
+
+
+def test_budget_settlement_and_restart(db):
+    ident,date=b.start_run(db)
+    assert b.start_stage(db,ident,date,"scoring_jobs",10,10)==10
+    b.finish_stage(db,ident,date,"scoring_jobs",3,"complete",{})
+    assert b.usage(db,date=date)["scoring_jobs"]["used"]==3
+    assert b.start_stage(db,ident,date,"material_jobs",10,10)==10
+    second,_=b.start_run(db)
+    assert db.execute("SELECT state FROM jobgetter_operation_runs WHERE id=?",(ident,)).fetchone()[0]=="interrupted"
+    assert b.usage(db,date=date)["material_jobs"]["used"]==10
+    assert b.start_stage(db,second,date,"scoring_jobs",10,10)==7
+
+
+def test_process_lock_blocks_second_process(tmp_path):
+    path=tmp_path/"op.lock"
+    with b.process_lock(path):
+        with pytest.raises(RuntimeError):
+            with b.process_lock(path):
+                pass
+    with b.process_lock(path):
+        assert path.exists()
+
+
+def test_daily_attempt_limit_in_atomic_reservation(db,monkeypatch):
+    insert(db)
+    monkeypatch.setattr(b,"settings",lambda cfg=None:{**b.DEFAULTS,"application_attempts":1})
+    aid=ledger.reserve(db,POST,"bundle",ROUTE.key)
+    ledger.transition(db,aid,"review_required")
+    with pytest.raises(ValueError,match="budget"):
+        ledger.reserve(db,POST,"bundle",ROUTE.key)
+    assert not ledger.find_conflict(db,POST)
+    assert db.execute("SELECT used FROM jobgetter_daily_budget WHERE kind='application_attempts'").fetchone()[0]==1
+
+
+def test_review_decisions_bound_to_posting(db,approved,tmp_path):
+    insert(db)
+    root=approved[0]
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["materials_needed"]==1
+    r.decide(db,URL,"dismiss")
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["dismissed"]==1
+    db.execute("UPDATE jobs SET full_description=? WHERE url=?",(DESC+" updated",URL))
+    db.commit()
+    assert r.queue(db,8,60,root,tmp_path/"missing")["shown"]==1
+    r.decide(db,URL,"defer","2099-01-01")
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["deferred"]==1
+    r.decide(db,URL,"restore")
+    assert r.queue(db,8,60,root,tmp_path/"missing")["shown"]==1
+
+
+def test_daily_runner_resumes_budget_and_never_submits(db,approved,tmp_path):
+    calls=[]
+    def stage(kind,actual):
+        def run(n):
+            calls.append((kind,n))
+            return {"actual":min(actual,n),"errors":0}
+        return run
+    stages={kind:stage(kind,1) for kind in ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")}
+    cfg={"jobgetter":{"operations":{"discovery_runs":1,"enrichment_jobs":1,"scoring_jobs":1,"material_jobs":1}}}
+    kwargs={"conn":db,"cfg":cfg,"directory":tmp_path/"ops","stages":stages,
+            "material_root":approved[0],"answer_root":tmp_path/"missing","notify":lambda _:None}
+    report,path=operations.run(**kwargs)
+    assert report["state"]=="complete" and len(calls)==4
+    assert path.is_file() and "never performed" in report["application_execution"]
+    assert report["applications"]["counts"]=={}
+    second,_=operations.run(**kwargs)
+    assert len(calls)==4 and all(s["state"]=="budget_exhausted" for s in second["stages"].values())
+    assert len(list((tmp_path/"ops"/"reports").glob("*.json")))==3
+
+
+def test_daily_runner_failure_is_charged_and_later_stages_continue(db,approved,tmp_path):
+    def fail(n): raise RuntimeError("fixture")
+    def ok(n): return {"actual":0,"errors":0}
+    stages={"discovery_runs":fail,"enrichment_jobs":ok,"scoring_jobs":ok,"material_jobs":ok}
+    report,_=operations.run(db,{},tmp_path/"ops",stages,approved[0],tmp_path/"missing",lambda _:None)
+    assert report["state"]=="partial"
+    assert report["stages"]["discovery_runs"]["state"]=="failed"
+    assert report["budgets"]["discovery_runs"]["used"]==1
+    assert report["stages"]["scoring_jobs"]["state"]=="complete"
+
+
+def test_html_report_escapes_untrusted_title_and_blocks_javascript_links():
+    html=r.report_html({"review":{"jobs":[{"title":"<script>bad()</script>","url":"javascript:bad()",
+                                           "score":9,"location":"US","salary":None,"reason":"manual"}]}})
+    assert "&lt;script&gt;" in html and "<script>" not in html
+    assert 'href="javascript:' not in html
+
+
+def test_direct_enrichment_only_known_routes(db,monkeypatch):
+    from applypilot import operations_enrichment as e
+    monkeypatch.setattr(e,"load_policy",lambda:Policy())
+    insert(db,{**POST,"full_description":None,"fit_score":None})
+    insert(db,{"url":"https://example.invalid/unknown","title":"Software Developer"})
+    calls=[]
+    def handle(req):
+        calls.append(str(req.url))
+        return httpx.Response(200,json={"id":12345,"title":"Software Developer",
+             "absolute_url":URL,"location":{"name":"Remote US"},"content":DESC})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result=e.enrich(db,1,client,lambda _:None)
+    assert result["enriched"]==1 and len(calls)==1
+    assert calls[0].startswith("https://boards-api.greenhouse.io/")

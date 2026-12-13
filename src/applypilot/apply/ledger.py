@@ -50,6 +50,11 @@ def find_conflict(conn, job):
 
 
 def reserve(conn, job, bundle_id, route_key):
+    from applypilot.operations_budget import initialize, settings, reserve_in_transaction
+    limits = None
+    if bundle_id is not None:
+        initialize(conn)
+        limits = settings()
     conn.execute("BEGIN IMMEDIATE")
     try:
         if bundle_id is not None:
@@ -60,6 +65,8 @@ def reserve(conn, job, bundle_id, route_key):
         conflict = find_conflict(conn, job)
         if conflict:
             raise ValueError(conflict)
+        if limits is not None and not reserve_in_transaction(conn, "application_attempts", 1, limits["application_attempts"]):
+            raise ValueError("Daily reviewed application attempt budget exhausted")
         aid = secrets.token_hex(12)
         stamp = now()
         conn.execute("""INSERT INTO jobgetter_application_attempts

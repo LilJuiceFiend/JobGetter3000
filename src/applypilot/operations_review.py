@@ -1,0 +1,151 @@
+"""Local review queue and durable candidate decisions. No network or submission."""
+from datetime import date
+from pathlib import Path
+from html import escape
+import json
+
+from applypilot.apply import approved_answers,ledger,workflow
+from applypilot.apply.safe_routes import https_parts,route_for
+from applypilot.materials import eligible_jobs,latest_valid,posting_hash,root_path
+from applypilot.materials_claims import atomic_write
+from applypilot.operations_budget import stamp,day
+
+
+def initialize(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_review_decisions (
+        job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, decision TEXT NOT NULL,
+        until_day TEXT, changed_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256))""")
+    conn.commit()
+
+
+def decide(conn,url,decision,until=None):
+    initialize(conn)
+    job=workflow.job_for(conn,url)
+    if decision not in ("dismiss","defer","restore"):
+        raise ValueError("Invalid review decision")
+    if decision=="defer" and (not until or date.fromisoformat(until)<=date.fromisoformat(day())):
+        raise ValueError("Choose a future local calendar date")
+    if decision=="restore":
+        conn.execute("DELETE FROM jobgetter_review_decisions WHERE job_url=?",(job["url"],))
+    else:
+        conn.execute("""INSERT INTO jobgetter_review_decisions VALUES(?,?,?,?,?)
+            ON CONFLICT(job_url,posting_sha256) DO UPDATE SET decision=excluded.decision,
+            until_day=excluded.until_day,changed_at=excluded.changed_at""",
+            (job["url"],posting_hash(job),decision,until,stamp()))
+    conn.commit()
+
+
+def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
+    workflow.setup(conn)
+    initialize(conn)
+    material_root=material_root or root_path()
+    answer_root=answer_root or workflow.application_root()
+    try:
+        _,answers=approved_answers.load(answer_root)
+    except Exception:
+        answers=None
+    result=[]
+    counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
+            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0}
+    for job in eligible_jobs(conn,min_score):
+        counts["eligible"]+=1
+        if ledger.find_conflict(conn,job):
+            counts["held"]+=1
+            continue
+        decision=conn.execute("""SELECT decision,until_day FROM jobgetter_review_decisions
+            WHERE job_url=? AND posting_sha256=?""",(job["url"],posting_hash(job))).fetchone()
+        if decision and decision["decision"]=="dismiss":
+            counts["dismissed"]+=1
+            continue
+        if decision and decision["decision"]=="defer" and decision["until_day"]>day():
+            counts["deferred"]+=1
+            continue
+        bundle=None
+        try:
+            bundle=latest_valid(conn,material_root,job)
+        except Exception:
+            pass
+        route=route_for(job.get("application_url") or job["url"])
+        if not bundle:
+            state,reason="materials_needed","Prepare or approve source materials"
+        elif not route:
+            state,reason="manual","Unsupported direct application route"
+        elif not answers:
+            state,reason="answer_approval_needed","Review and approve local answers"
+        else:
+            try:
+                workflow.verify_eligibility(conn,job,material_root,answers,min_score)
+                state,reason="inspection","Eligible for read-only form inspection"
+            except ValueError:
+                state,reason="route_approval_needed","Check employer route permission or application link"
+            except Exception:
+                state,reason="manual","Verification requires manual review"
+        counts[state]+=1
+        if len(result)<limit:
+            result.append({"url":job["url"],"application_url":job.get("application_url"),
+                           "title":job.get("title"),"site":job.get("site"),
+                           "score":job.get("fit_score"),"location":job.get("location"),
+                           "salary":job.get("salary"),"state":state,"reason":reason,
+                           "bundle_id":bundle["bundle_id"] if bundle else None})
+    incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
+        AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
+    missing_count=conn.execute("SELECT COUNT(*) FROM jobs WHERE "+incomplete_where).fetchone()[0]
+    incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location FROM jobs WHERE "+
+                 incomplete_where+" ORDER BY discovered_at DESC,url LIMIT ?",(min(20,limit),))]
+    return {"counts":counts,"jobs":result,"shown":len(result),
+            "incomplete_count":missing_count,"incomplete_sample":incomplete}
+
+
+def report_html(report):
+    def esc(v): return escape(str(v if v is not None else ""),quote=True)
+    def link(url,label):
+        return '<a href="'+esc(url)+'" rel="noopener noreferrer" target="_blank">'+esc(label)+'</a>' if https_parts(url) else esc(label)
+    def table(headers,rows):
+        return "<table><thead><tr>"+"".join("<th>"+esc(h)+"</th>" for h in headers)+"</tr></thead><tbody>"+"".join(
+            "<tr>"+"".join("<td>"+v+"</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table>"
+    stages=table(["Stage","Status","Work charged"],[[esc(k),esc(v.get("state")),esc(v.get("actual",v.get("reserved",0)))] for k,v in report.get("stages",{}).items()])
+    budget=table(["Daily budget","Used","Limit","Remaining"],[[esc(k),esc(v["used"]),esc(v["limit"]),esc(v["remaining"])] for k,v in report.get("budgets",{}).items()])
+    inventory=report.get("review",{})
+    jobs=table(["Job","Fit","Location","Salary","Next step"],[
+        [link(j.get("application_url") or j["url"],j["title"]),esc(j["score"]),esc(j["location"]),
+         esc(j["salary"] or "Not disclosed"),esc(j["reason"])] for j in inventory.get("jobs",[])])
+    incomplete=table(["Unscored posting","Source","Location"],[
+        [link(j.get("application_url") or j["url"],j["title"]),esc(j["site"]),esc(j["location"])]
+        for j in inventory.get("incomplete_sample",[])])
+    ledger_data=report.get("applications",{})
+    holds=table(["Attempt","State","Job"],[[esc(x["id"]),esc(x["state"]),link(x["job_url"],"Posting")]
+        for x in ledger_data.get("unresolved",[])])
+    coverage=report.get("discovery",{})
+    source_rows=table(["Source","Registered","Attempted ever","Succeeded last 24h","New jobs total"],
+        [[esc(x["provider"]),esc(x["registered"]),esc(x["attempted"]),esc(x["succeeded_last_day"]),esc(x["new_jobs"])]
+         for x in coverage.get("registry",[])])
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>JobGetter3000 | Daily report</title><style>
+body{max-width:1100px;margin:32px auto;padding:0 20px;font:15px system-ui;color:#183247;background:#f7f9fc}
+h1{font-size:30px;margin-bottom:4px}h2{margin-top:32px}p{line-height:1.5}
+table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;padding:9px;border-bottom:1px solid #d7e0e8;overflow-wrap:anywhere}
+th{background:#e8eef5}a{color:#145a9b}.note{padding:12px;background:#fff4d6}
+</style></head><body><h1>JobGetter3000</h1>"""+(
+        "<p>Local day: "+esc(report.get("day"))+" | Run: "+esc(report.get("state"))+"</p>"
+        "<p class='note'>This report is a local snapshot. No applications are submitted by the daily runner. "
+        "Inspection eligibility is not approval to submit. Use the guarded review command.</p>"
+        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily budgets</h2>"+budget+
+        "<h2>Review queue</h2><p>"+esc(json.dumps(inventory.get("counts",{})))+"</p>"+jobs+
+        "<h2>Incomplete listing inventory</h2><p>"+esc(inventory.get("incomplete_count",0))+" postings lack descriptions; showing a limited sample for manual follow-up.</p>"+incomplete+
+        "<h2>Application ledger (all recorded attempts)</h2><p>"+esc(json.dumps(ledger_data.get("counts",{})))+"</p>"+holds+
+        "<h2>Actual discovery coverage</h2>"+source_rows+
+        "<p>Registered sources are candidates, not verified current openings.</p></body></html>")
+
+
+def write_reports(directory,report):
+    directory=Path(directory)
+    data=json.dumps(report,indent=2,ensure_ascii=False).encode("utf-8")
+    html=report_html(report).encode("utf-8")
+    ident=report["run_id"]
+    atomic_write(directory/(ident+".json"),data)
+    atomic_write(directory/(ident+".html"),html)
+    atomic_write(directory/"latest.json",data)
+    atomic_write(directory/"latest.html",html)
+    return directory/"latest.html"
