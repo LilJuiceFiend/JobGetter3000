@@ -9,13 +9,13 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $ConfirmLegacyClosed) { throw 'Close all legacy launchers, GUI, CLI and workers first.' }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$legacyRepo = 'C:\JobGetter3000'
+$homeRoot = 'C:\JobGetter3000'
 $old = Join-Path $env:LOCALAPPDATA 'JobEngine'
 $source = Join-Path $old 'data'
-$root = Join-Path $env:LOCALAPPDATA 'JobEngine-pass65'
+$root = Join-Path $homeRoot 'deployment'
 $data = Join-Path $root 'data'
-$backup = Join-Path $root 'backup'
-$venv = Join-Path $root '.venv'
+$backup = Join-Path $root 'backups'
+$venv = Join-Path $root 'runtime'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'JobGetter3000 - Pass 6.5.lnk'
 function Assert-NoReparse([string]$Path) {
     $p = [IO.Path]::GetFullPath($Path)
@@ -30,11 +30,16 @@ function Assert-NoReparse([string]$Path) {
         $p = $parent.FullName
     }
 }
-foreach ($p in @($repo,$old,$source,$root,$shortcutPath)) { Assert-NoReparse $p }
-if ($repo -ieq $legacyRepo -or $repo.StartsWith($legacyRepo+'\',[StringComparison]::OrdinalIgnoreCase) -or
-    $repo -ieq $old -or $repo.StartsWith($old+'\',[StringComparison]::OrdinalIgnoreCase) -or
+foreach ($p in @($repo,$homeRoot,$old,$source,$root,$shortcutPath)) { Assert-NoReparse $p }
+if (($repo -ine $homeRoot -and $repo -ine (Join-Path $homeRoot 'source')) -or
     $repo -ieq $root -or $repo.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Use a separate reviewed checkout, such as C:\JobGetter3000-pass65.'
+    throw 'Use the reviewed checkout at C:\JobGetter3000 or C:\JobGetter3000\source.'
+}
+# If the root is already a checkout, refuse to write private data unless
+# its entire deployment directory is ignored by that parent repository.
+if (Test-Path -LiteralPath (Join-Path $homeRoot '.git')) {
+    & git -C $homeRoot check-ignore --no-index -q -- 'deployment/private-probe'
+    if ($LASTEXITCODE -ne 0) { throw 'Parent checkout must ignore deployment/ before installation.' }
 }
 if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $shortcutPath)) {
     throw 'Pass 6.5 runtime or shortcut already exists. Nothing will be overwritten.'
@@ -53,6 +58,10 @@ if (-not @($models.models | Where-Object { $_.name -ceq $Model }).Count) {
     throw "Requested model is not installed: $Model. Inspect ollama list and choose explicitly."
 }
 [void](New-Item -ItemType Directory -Path $root)
+# Protect the new directory before any credentials or candidate files arrive.
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls $root /inheritance:r /grant:r ('*'+$sid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot secure the private deployment directory; migration aborted.' }
 if ($Python) { & $Python -m venv $venv } else { & py -3.12 -m venv $venv }
 if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
 $exe = Join-Path $venv 'Scripts\python.exe'
@@ -78,9 +87,10 @@ $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "'+$launcher+'"'
 $shortcut.WorkingDirectory = $root
-$shortcut.Description = 'JobGetter3000 isolated local-only search and review'
+$shortcut.Description = 'JobGetter3000 cloud-first search and review'
 $shortcut.Save()
 Write-Host "Installed isolated runtime: $root"
 Write-Host "Backup: $backup"
 Write-Host "New shortcut: $shortcutPath"
+Write-Host 'Configure cloud using Start-JobGetterPass65.ps1 -ConfigureCloud before normal use.'
 Write-Host 'No search or application was started. Do not run the old and new tools concurrently.'
