@@ -35,7 +35,7 @@ CATALOG = {
     "remoteok": ("public_feed", "https://remoteok.com/api"),
     "remotive": ("public_feed", "https://remotive.com/remote-jobs/api"),
     "jobicy": ("public_feed", "https://jobicy.com/jobs-rss-feed"),
-    "weworkremotely": ("public_feed", "https://weworkremotely.com/remote-job-rss-feed"),
+    "weworkremotely": ("permission_required", "https://weworkremotely.com/remote-job-rss-feed"),
     "usajobs": ("key_required", "https://developer.usajobs.gov/"),
     "adzuna": ("key_required", "https://developer.adzuna.com/"),
     "monster": ("manual_import", "https://www.monster.com"),
@@ -80,7 +80,7 @@ def valid(provider, token):
     if provider == "workday":
         parts = token.split("/")
         return len(parts) == 3 and all(TOKEN.fullmatch(x) for x in parts) and bool(re.fullmatch(r"wd[0-9]+", parts[1]))
-    return provider in PLATFORMS and bool(TOKEN.fullmatch(token))
+    return (provider in PLATFORMS or provider in CATALOG) and bool(TOKEN.fullmatch(token))
 
 
 def initialize(conn):
@@ -142,17 +142,26 @@ def seed(conn, cfg, seed_file=None):
                      (provider, token))
     for item in opts.get("public_boards") or []:
         added += register(conn, item["provider"], item["token"], item.get("name"), "local configuration")
+    # Scores update priority using real match history; avoid assuming every new posting is relevant.
+    for row in conn.execute("""SELECT site, AVG(CASE WHEN fit_score>=8 THEN 1.0 ELSE 0.0 END)
+        FROM jobs WHERE fit_score BETWEEN 1 AND 10 AND site LIKE '%:%' GROUP BY site"""):
+        provider, token = row[0].split(":", 1)
+        if provider in PLATFORMS:
+            conn.execute("UPDATE discovery_sources SET relevance=0.5*relevance+0.5*? WHERE provider=? AND token=?",
+                         (row[1], provider, token))
     # Public source links only; no profile, credentials, or descriptions in the registry.
     for row in conn.execute("SELECT url,application_url FROM jobs"):
         for url in row:
             added += register_url(conn, url, "observed job URL")
+    for name, (method, reference) in CATALOG.items():
+        added += register(conn, name, "default", name, reference, method)
     conn.commit()
     return added
 
 
-def due(conn, limit, approved=(), now=None):
+def due(conn, limit, approved=(), now=None, *, board_names=None):
     now = time.time() if now is None else now
-    allowed = set(AUTO) | (set(approved) & OPTIONAL)
+    allowed = set(AUTO) | (set(approved) & OPTIONAL) if board_names is None else set(board_names)
     if not allowed or limit <= 0:
         return []
     slots = ",".join("?" for _ in allowed)
@@ -160,7 +169,7 @@ def due(conn, limit, approved=(), now=None):
     # not a permanent starvation mechanism. New boards get one initial chance.
     return [dict(row) for row in conn.execute(f"""
         SELECT * FROM discovery_sources s WHERE provider IN ({slots})
-        AND mode IN ('automatic','approval_required') AND next_due <= ?
+        AND mode NOT IN ('recognition_only','manual_import','permission_required','disabled') AND next_due <= ?
         AND NOT EXISTS (SELECT 1 FROM discovery_provider_pause p
                         WHERE p.provider=s.provider AND p.until>?)
         ORDER BY (CASE WHEN last_attempt IS NULL THEN ? ELSE next_due END
@@ -172,7 +181,9 @@ def due(conn, limit, approved=(), now=None):
 def claim(conn, provider, token, now=None):
     now = time.time() if now is None else now
     cur = conn.execute("""UPDATE discovery_sources SET last_attempt=?,next_due=?,attempts=attempts+1,last_status='running'
-        WHERE provider=? AND token=? AND next_due<=?""", (now, now+1800, provider, token, now))
+        WHERE provider=? AND token=? AND next_due<=? AND NOT EXISTS (
+            SELECT 1 FROM discovery_provider_pause p WHERE p.provider=discovery_sources.provider AND p.until>?)""",
+        (now, now+1800, provider, token, now, now))
     conn.commit()
     return cur.rowcount == 1
 
@@ -183,7 +194,7 @@ def finish(conn, provider, token, status, *, new=0, seen=0, now=None):
                        (provider, token)).fetchone()
     if status == "ok":
         relevance = 0.7 * row[1] + 0.3 * min(1, new/5)
-        interval = 86400 if relevance >= 0.2 else 3*86400
+        interval = 86400 if provider in CATALOG or relevance >= 0.2 else 3*86400
         conn.execute("""UPDATE discovery_sources SET last_success=?,next_due=?,failures=0,last_status=?,
             new_total=new_total+?,seen_total=seen_total+?,relevance=? WHERE provider=? AND token=?""",
             (now, now+interval, status, new, seen, relevance, provider, token))
