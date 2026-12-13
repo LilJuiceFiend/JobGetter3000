@@ -103,43 +103,35 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
     try:
         conn.execute("BEGIN IMMEDIATE")
 
+        blocked_sites, blocked_patterns = _load_blocked()
+        params: list = [config.DEFAULTS["max_apply_attempts"], min_score]
+        clauses = []
+        if blocked_sites:
+            placeholders = ",".join("?" * len(blocked_sites))
+            clauses.append(f"AND site NOT IN ({placeholders})")
+            params.extend(sorted(blocked_sites))
+        for pattern in blocked_patterns:
+            clauses.append("AND url NOT LIKE ? AND COALESCE(application_url, '') NOT LIKE ?")
+            params.extend((pattern, pattern))
         if target_url:
-            like = f"%{target_url.split('?')[0].rstrip('/')}%"
-            row = conn.execute("""
-                SELECT url, title, site, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
-                FROM jobs
-                WHERE (url = ? OR application_url = ? OR application_url LIKE ? OR url LIKE ?)
-                  AND tailored_resume_path IS NOT NULL
-                  AND apply_status != 'in_progress'
-                LIMIT 1
-            """, (target_url, target_url, like, like)).fetchone()
-        else:
-            blocked_sites, blocked_patterns = _load_blocked()
-            # Build parameterized filters to avoid SQL injection
-            params: list = [min_score]
-            site_clause = ""
-            if blocked_sites:
-                placeholders = ",".join("?" * len(blocked_sites))
-                site_clause = f"AND site NOT IN ({placeholders})"
-                params.extend(blocked_sites)
-            url_clauses = ""
-            if blocked_patterns:
-                url_clauses = " ".join(f"AND url NOT LIKE ?" for _ in blocked_patterns)
-                params.extend(blocked_patterns)
-            row = conn.execute(f"""
-                SELECT url, title, site, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
-                FROM jobs
-                WHERE tailored_resume_path IS NOT NULL
-                  AND (apply_status IS NULL OR apply_status = 'failed')
-                  AND (apply_attempts IS NULL OR apply_attempts < ?)
-                  AND fit_score >= ?
-                  {site_clause}
-                  {url_clauses}
-                ORDER BY fit_score DESC, url
-                LIMIT 1
-            """, [config.DEFAULTS["max_apply_attempts"]] + params).fetchone()
+            # Preserve query strings (Indeed's jk is the job identity).
+            clauses.append("AND (url = ? OR application_url = ?)")
+            params.extend((target_url, target_url))
+        rows = conn.execute(f"""
+            SELECT url, title, site, application_url, tailored_resume_path,
+                   fit_score, location, full_description, cover_letter_path
+            FROM jobs
+            WHERE tailored_resume_path IS NOT NULL
+              AND applied_at IS NULL
+              AND (apply_status IS NULL OR apply_status = 'failed')
+              AND (apply_attempts IS NULL OR apply_attempts < ?)
+              AND fit_score >= ?
+              {" ".join(clauses)}
+            ORDER BY fit_score DESC, url
+            LIMIT 2
+        """, params).fetchall()
+        # A shared application URL can refer to several jobs. Never guess.
+        row = rows[0] if rows and (not target_url or len(rows) == 1) else None
 
         if not row:
             conn.rollback()

@@ -185,6 +185,10 @@ def apply(
         return
 
     # --- Full apply mode ---
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        console.print("[red]Browser application execution is disabled in JobGetter development mode pending Pass 4.[/red]")
+        raise typer.Exit(code=1)
 
     # Check 1: Tier 3 required (Claude Code CLI + Chrome)
     check_tier(3, "auto-apply")

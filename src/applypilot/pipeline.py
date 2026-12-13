@@ -114,7 +114,9 @@ def _run_score() -> dict:
     """Stage: LLM scoring — assign fit scores 1-10."""
     try:
         from applypilot.scoring.scorer import run_scoring
-        run_scoring()
+        result = run_scoring()
+        if result["errors"]:
+            return {"status": f"error: {result['errors']} scores deferred"}
         return {"status": "ok"}
     except Exception as e:
         log.error("Scoring failed: %s", e)
@@ -301,8 +303,11 @@ def _run_stage_streaming(
 
         if pending > 0:
             try:
-                runner(**kwargs)
+                result = runner(**kwargs)
                 passes += 1
+                if stage == "score" and result.get("status", "").startswith("error"):
+                    tracker.mark_done(stage, result)
+                    return
             except Exception as e:
                 log.error("Stage '%s' error (pass %d): %s", stage, passes, e)
                 passes += 1

@@ -39,3 +39,11 @@ Thumbs.db
 
 # Claude Code
 .claude/
+
+# JobGetter local-only files
+cloud-summary.txt
+jobgetter-private/
+.venv/
+*.db-*
+launcher-logs/
+benchmark-*.json

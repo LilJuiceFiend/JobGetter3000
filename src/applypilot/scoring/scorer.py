@@ -59,7 +59,7 @@ def _parse_score_response(response: str) -> dict:
         if line.startswith("SCORE:"):
             try:
                 score = int(re.search(r"\d+", line).group())
-                score = max(1, min(10, score))
+                score = score if 1 <= score <= 10 else 0
             except (AttributeError, ValueError):
                 score = 0
         elif line.startswith("KEYWORDS:"):
@@ -115,7 +115,7 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     conn = get_connection()
 
     if rescore:
-        query = "SELECT * FROM jobs WHERE full_description IS NOT NULL"
+        query = "SELECT * FROM jobs WHERE full_description IS NOT NULL AND applied_at IS NULL AND tailored_resume_path IS NULL"
         if limit > 0:
             query += f" LIMIT {limit}"
         jobs = conn.execute(query).fetchall()
@@ -130,6 +130,10 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     if jobs and not isinstance(jobs[0], dict):
         columns = jobs[0].keys()
         jobs = [dict(zip(columns, row)) for row in jobs]
+
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        return _run_batched(conn, resume_text, jobs)
 
     log.info("Scoring %d jobs sequentially...", len(jobs))
     t0 = time.time()
@@ -155,6 +159,8 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     # Write scores to DB
     now = datetime.now(timezone.utc).isoformat()
     for r in results:
+        if r["score"] == 0:
+            continue  # Transport/parse errors are not a fit assessment.
         conn.execute(
             "UPDATE jobs SET fit_score = ?, score_reasoning = ?, scored_at = ? WHERE url = ?",
             (r["score"], f"{r['keywords']}\n{r['reasoning']}", now, r["url"]),
@@ -173,8 +179,40 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     distribution = [(row[0], row[1]) for row in dist]
 
     return {
-        "scored": len(results),
+        "scored": len(results) - errors,
         "errors": errors,
         "elapsed": elapsed,
         "distribution": distribution,
     }
+
+
+def _run_batched(conn, resume_text, jobs):
+    from applypilot.jobgetter_router import approved_summary, make_router
+    from applypilot.scoring.batch import score_batches
+
+    summary = approved_summary()
+    router = make_router()
+    t0 = time.time()
+    scored = errors = 0
+    try:
+        for batch, results in score_batches(router, resume_text, summary, jobs):
+            now = datetime.now(timezone.utc).isoformat()
+            for job, result in zip(batch, results, strict=True):
+                if result is None:
+                    errors += 1
+                    continue
+                conn.execute(
+                    "UPDATE jobs SET fit_score=?, score_reasoning=?, scored_at=? WHERE url=?",
+                    (result["score"], f"[{result['model']}]\n{result['keywords']}\n{result['reasoning']}",
+                     now, job["url"]),
+                )
+                scored += 1
+            conn.commit()
+            log.info("Score progress: %d scored, %d deferred of %d", scored, errors, len(jobs))
+    finally:
+        router.close()
+    elapsed = time.time() - t0
+    distribution = [tuple(row) for row in conn.execute(
+        "SELECT fit_score, COUNT(*) FROM jobs WHERE fit_score IS NOT NULL GROUP BY fit_score ORDER BY fit_score DESC"
+    )]
+    return {"scored": scored, "errors": errors, "elapsed": elapsed, "distribution": distribution}
