@@ -61,6 +61,9 @@ _UPSTREAM: dict[str, str | None] = {
 
 def _run_discover(workers: int = 1) -> dict:
     """Stage: Job discovery — JobSpy, Workday, and smart-extract scrapers."""
+    from applypilot.jobgetter_router import enabled
+    if enabled():
+        return _run_focused_discover(workers)
     stats: dict = {"jobspy": None, "workday": None, "smartextract": None}
 
     # JobSpy
@@ -96,6 +99,45 @@ def _run_discover(workers: int = 1) -> dict:
         console.print(f"  [red]Smart extract error:[/red] {e}")
         stats["smartextract"] = f"error: {e}"
 
+    return stats
+
+
+def _run_focused_discover(workers: int = 1) -> dict:
+    from applypilot.config import load_search_config
+    from applypilot.jobgetter_triage import triage
+    cfg = load_search_config()
+    opts = cfg.get("jobgetter", {})
+    stats = {}
+
+    def run(name, action):
+        try:
+            result = action()
+            log.info("%s results: %s", name, result)
+            errors = result.get("errors", 0)
+            stats[name] = f"error: {errors} source failures" if errors else "ok"
+        except Exception as exc:
+            log.error("%s failed: %s", name, type(exc).__name__)
+            stats[name] = f"error: {type(exc).__name__}"
+
+    if opts.get("direct_feeds", True):
+        from applypilot.discovery.public_ats import discover
+        run("public_ats", lambda: discover(cfg, get_connection()))
+    if opts.get("jobspy", True):
+        def jobspy():
+            from applypilot.discovery.jobspy import run_discovery
+            return run_discovery(cfg)
+        run("jobspy", jobspy)
+    if opts.get("workday", True):
+        from applypilot.discovery.workday import run_workday_discovery
+        run("workday", lambda: run_workday_discovery(workers=min(workers, 2)))
+    if opts.get("smart_extract", False):
+        from applypilot.discovery.smartextract import run_smart_extract
+        run("smartextract", lambda: run_smart_extract(workers=1))
+    log.info("Discovery triage: %s", triage(get_connection()))
+    if not stats:
+        stats["sources"] = "error: no discovery sources enabled"
+    if all(value.startswith("error:") for value in stats.values()):
+        raise RuntimeError("All enabled discovery sources reported failures")
     return stats
 
 
@@ -468,6 +510,10 @@ def run_pipeline(
     """
     # Bootstrap
     load_env()
+    from applypilot.jobgetter_router import enabled
+    if enabled() and stream:
+        console.print("[yellow]JobGetter uses sequential stages to keep triage consistent.[/yellow]")
+        stream = False
     ensure_dirs()
     init_db()
 
