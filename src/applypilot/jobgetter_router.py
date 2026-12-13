@@ -7,6 +7,7 @@ is charged even on error, so retries/restarts do not silently reset budgets.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import logging
 import os
 import sqlite3
@@ -67,7 +68,7 @@ class Quota:
     def __init__(self, path, clock=time.time):
         self.path = str(path)
         self.clock = clock
-        with sqlite3.connect(self.path, timeout=15) as db:
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS requests (at REAL, model TEXT, tokens INTEGER)")
             db.execute("CREATE INDEX IF NOT EXISTS request_time ON requests(at)")
             db.execute("CREATE TABLE IF NOT EXISTS cooldown (model TEXT PRIMARY KEY, until REAL)")
@@ -77,7 +78,7 @@ class Quota:
         if tokens > TPM:
             return False, None
         now = self.clock()
-        with sqlite3.connect(self.path, timeout=15) as db:
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM requests WHERE at <= ?", (now - 86400,))
             cooldown = db.execute("SELECT until FROM cooldown WHERE model=?", (model,)).fetchone()
@@ -86,6 +87,10 @@ class Quota:
             daily = db.execute("SELECT COUNT(*) FROM requests WHERE model=?", (model,)).fetchone()[0]
             if daily >= MODELS[model]:
                 return False, None
+            model_rows = db.execute("SELECT at FROM requests WHERE model=? AND at>? ORDER BY at",
+                                    (model, now - 60)).fetchall()
+            if len(model_rows) >= (5 if model == "gemini-4-hydrogen" else 15):
+                return False, max(0.05, model_rows[0][0] + 60 - now + 0.05)
             rows = db.execute("SELECT at,tokens FROM requests WHERE at>? ORDER BY at",
                               (now - 60,)).fetchall()
             if len(rows) >= RPM or sum(r[1] for r in rows) + tokens > TPM:
@@ -94,7 +99,7 @@ class Quota:
             return True, 0
 
     def defer(self, model, seconds):
-        with sqlite3.connect(self.path, timeout=15) as db:
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("""INSERT INTO cooldown VALUES (?,?) ON CONFLICT(model)
                        DO UPDATE SET until=MAX(until,excluded.until)""",
                        (model, self.clock() + seconds))
