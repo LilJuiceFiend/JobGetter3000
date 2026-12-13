@@ -232,7 +232,7 @@ def latest_valid(conn, root, job, approval=None):
     return verify_bundle(root, job, row[0], approval) if row else None
 
 
-def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render):
+def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, job_filter=None):
     from applypilot.database import init_db
     conn = conn if conn is not None else init_db()
     root = Path(root) if root is not None else root_path()
@@ -242,6 +242,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render):
     stats = {"approved": 0, "failed": 0, "errors": 0, "existing": 0, "fallback": 0}
     attempted = 0
     for job in eligible_jobs(conn, min_score):
+        if job_filter is not None and not job_filter(job):
+            continue
         if limit > 0 and attempted >= limit:
             break
         try:
