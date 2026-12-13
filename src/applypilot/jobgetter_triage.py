@@ -4,7 +4,7 @@ from collections import Counter
 
 from applypilot.jobgetter_policy import assess, identity_keys, load_policy
 
-ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate')"
+ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate', 'protected')"
 
 
 def triage(conn, policy=None):
