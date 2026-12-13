@@ -241,7 +241,12 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
     started = time.monotonic()
     stats = {"approved": 0, "failed": 0, "errors": 0, "existing": 0, "fallback": 0}
     attempted = 0
-    for job in eligible_jobs(conn, min_score):
+    jobs=eligible_jobs(conn,min_score)
+    if job_filter is not None:
+        from applypilot import preferences
+        model=preferences.load(conn)
+        jobs=sorted(jobs,key=lambda job:-preferences.rank(job,model)["priority"])
+    for job in jobs:
         if job_filter is not None and not job_filter(job):
             continue
         if limit > 0 and attempted >= limit:

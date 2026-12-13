@@ -318,3 +318,19 @@ def test_explicit_refresh_allows_changed_title_but_inspection_does_not(db, monke
     assert tuple(row)==("Senior Software Developer",None)
     old=json.loads(db.execute("SELECT snapshot FROM jobgetter_posting_history WHERE job_url=?",(URL,)).fetchone()[0])
     assert old["title"]=="Software Developer" and old["fit_score"]==9
+
+
+def test_public_refresh_without_submission_permission(db,monkeypatch):
+    insert(db)
+    monkeypatch.setattr(workflow,"load_policy",lambda:Policy())
+    import applypilot.apply.safe_routes as routes
+    monkeypatch.setattr(routes,"load_policy",lambda:Policy())
+    def handle(req):
+        assert req.method=="GET"
+        return httpx.Response(200,json={"id":12345,"title":"Software Developer",
+            "absolute_url":URL,"location":{"name":"Remote US"},"content":DESC})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert workflow.refresh(db,URL,{},client)["status"]=="refreshed_rescore_required"
+    assert db.execute("SELECT fit_score FROM jobs").fetchone()[0] is None
+    with pytest.raises(ValueError):
+        approved_route(POST,[])

@@ -92,11 +92,11 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
-                           "posting_hash":posting_hash(job),"preference":preference})
+                           "posting_hash":posting_hash(job),"preference":preference,"direct_route":bool(route)})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
     missing_count=conn.execute("SELECT COUNT(*) FROM jobs WHERE "+incomplete_where).fetchone()[0]
-    incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location FROM jobs WHERE "+
+    incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location,description FROM jobs WHERE "+
                  incomplete_where+" ORDER BY discovered_at DESC,url LIMIT ?",(min(20,limit),))]
     return {"counts":counts,"jobs":result,"shown":len(result),
             "incomplete_count":missing_count,"incomplete_sample":incomplete,

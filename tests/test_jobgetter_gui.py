@@ -189,3 +189,111 @@ def test_material_download_is_private_exact_and_stale_safe(tmp_path,monkeypatch)
     assert result.headers["Cache-Control"]=="no-store"
     path.write_bytes(b"altered")
     assert client.post("/api/material-file",json=body,headers=HEADERS).status_code==400
+
+
+def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypatch):
+    """Real server, browser, controller, SQLite, approved PDFs; no employer calls."""
+    if os.getenv("JOBGETTER_BROWSER_TEST")!="1":
+        pytest.skip("Chromium optional outside CI")
+    import uvicorn
+    from playwright.sync_api import sync_playwright
+    from applypilot import config,database,operations,gui_controller,jobgetter_policy
+    from applypilot.materials import run_materials
+    from applypilot.materials_claims import snapshot
+    from test_jobgetter_pass3 import TEXT,make_pdf
+    from test_jobgetter_pass4 import insert,POST
+    monkeypatch.setenv("JOBGETTER_ROUTING","1")
+    monkeypatch.setattr(config,"APP_DIR",tmp_path)
+    monkeypatch.setattr(operations,"APP_DIR",tmp_path)
+    monkeypatch.setattr(database,"DB_PATH",tmp_path/"jobs.db")
+    monkeypatch.setattr(gui_controller,"load_search_config",lambda:{})
+    monkeypatch.setattr(config,"load_search_config",lambda:{})
+    monkeypatch.setattr(jobgetter_policy,"load_policy",lambda:jobgetter_policy.Policy())
+    txt=tmp_path/"resume.txt"
+    pdf=tmp_path/"resume.pdf"
+    txt.write_text(TEXT,encoding="utf-8")
+    pdf.write_bytes(make_pdf(TEXT))
+    monkeypatch.setattr(gui,"RESUME_PATH",txt)
+    monkeypatch.setattr(gui,"RESUME_PDF_PATH",pdf)
+    root=gui.root_path()
+    conn=database.init_db()
+    url="https://example.invalid/job/manual"
+    other="https://example.invalid/job/other"
+    insert(conn,{**POST,"url":url,"application_url":None,"title":"C# API Developer","fit_score":8})
+    insert(conn,{**POST,"url":other,"application_url":None,"title":"DevOps Engineer","fit_score":9})
+    insert(conn,{"url":"https://example.invalid/job/excerpt","title":"Incomplete role","description":"Only a source excerpt"})
+    snapshot(root,txt,pdf)
+    assert run_materials(8,20,conn,root,make_pdf)["approved"]==2
+    database.close_connection()
+    ctl=Controller()
+    ctl.refresh()
+    database.close_connection()
+    sock=socket.socket()
+    sock.bind(("127.0.0.1",0))
+    sock.listen(64)
+    port=sock.getsockname()[1]
+    server=uvicorn.Server(uvicorn.Config(gui.create_app(TOKEN,port,ctl),host="127.0.0.1",port=port,
+                                         access_log=False,log_level="warning"))
+    thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)
+    thread.start()
+    try:
+        for _ in range(100):
+            if server.started: break
+            time.sleep(.05)
+        assert server.started
+        with sync_playwright() as p:
+            browser=p.chromium.launch()
+            try:
+                page=browser.new_page(accept_downloads=True,viewport={"width":1280,"height":900})
+                errors=[]
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                # Abort all non-local requests, including accidental navigation.
+                page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(f"http://127.0.0.1:{port}/") else route.abort())
+                page.goto(f"http://127.0.0.1:{port}/#session={TOKEN}")
+                page.get_by_text("Known postings",exact=True).wait_for()
+                page.get_by_role("button",name="Job review").click()
+                cards=page.locator("#jobs article.job")
+                cards.first.get_by_role("heading",name="DevOps Engineer").wait_for()
+                target=cards.filter(has_text="C# API Developer")
+                target.get_by_role("button",name="Rate match").click()
+                page.locator("#feedback-rating").select_option("excellent")
+                page.locator("#feedback-note").fill("Preferred backend work")
+                page.get_by_role("button",name="Save feedback").click()
+                cards.first.get_by_role("heading",name="C# API Developer").wait_for(timeout=15000)
+                target.get_by_role("button",name="Details").click()
+                page.locator("#details").wait_for()
+                with page.expect_download() as info:
+                    page.get_by_role("button",name="Download resume.pdf").click()
+                download=info.value
+                assert download.suggested_filename=="resume.pdf"
+                assert Path(download.path()).read_bytes()==pdf.read_bytes()
+                page.locator("#close-detail").click()
+                page.locator("#incomplete").get_by_role("button",name="Details").click()
+                page.locator("#detail-content").get_by_text("Only a source excerpt",exact=False).wait_for()
+                page.locator("#close-detail").click()
+                # This is a synthetic user attestation only, not a browser submission.
+                page.once("dialog",lambda dialog:dialog.accept())
+                target.get_by_role("button",name="Record manual").click()
+                target.wait_for(state="detached",timeout=15000)
+                page.get_by_role("button",name="Applications",exact=True).click()
+                page.locator("#history-list").get_by_text("C# API Developer").wait_for()
+                assert not errors
+            finally:
+                browser.close()
+    finally:
+        server.should_exit=True
+        thread.join(5)
+        if ctl.thread: ctl.thread.join(5)
+        sock.close()
+    # Reopen database and independently rebuild a fresh controller snapshot.
+    fresh=Controller()
+    fresh.refresh()
+    data=fresh.status()["snapshot"]
+    assert data["report"]["applications"]["counts"]=={"manual_applied":1}
+    assert data["report"]["review"]["preference_count"]==1
+    assert not any(j["url"]==url for j in data["report"]["review"]["jobs"])
+    conn=database.get_connection()
+    row=conn.execute("SELECT fit_score,verification_confidence FROM jobs WHERE url=?",(url,)).fetchone()
+    assert tuple(row)==(8,"user_attestation")
+    assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_attempts").fetchone()[0]==1
+    database.close_connection()
