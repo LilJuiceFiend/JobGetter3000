@@ -288,7 +288,7 @@ def _run_one_search(
                 location = ""
             if str(row.get("is_remote", "")).lower() == "true":
                 location += " Remote"
-            return assess({"title": row.get("title"), "location": location}, policy)["state"] != "reject"
+            return assess({"title": str(row.get("title", "")), "location": location}, policy)["state"] != "reject"
         df = df[df.apply(acceptable, axis=1)]
     else:
         df = df[df.apply(lambda row: _location_ok(
