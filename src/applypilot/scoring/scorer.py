@@ -129,7 +129,16 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
             query += f" LIMIT {limit}"
         jobs = conn.execute(query).fetchall()
     else:
-        jobs = get_jobs_by_stage(conn=conn, stage="pending_score", limit=limit)
+        if enabled():
+            from applypilot.scoring.review_requests import pending
+            requested=pending(conn,limit)
+            seen={j["url"] for j in requested}
+            normal=get_jobs_by_stage(conn=conn,stage="pending_score",limit=limit+len(requested) if limit>0 else 0)
+            jobs=requested+[j for j in normal if j["url"] not in seen]
+            if limit>0:
+                jobs=jobs[:limit]
+        else:
+            jobs = get_jobs_by_stage(conn=conn, stage="pending_score", limit=limit)
 
     if not jobs:
         log.info("No unscored jobs with descriptions found.")
@@ -197,6 +206,8 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
 def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=lambda:None):
     from applypilot.jobgetter_router import approved_summary, make_router
     from applypilot.scoring.batch import score_batches
+    from applypilot.scoring.review_requests import initialize,store
+    initialize(conn)
 
     from applypilot.jobgetter_policy import load_policy
     policy = load_policy()
@@ -208,16 +219,15 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     try:
         for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested):
             now = datetime.now(timezone.utc).isoformat()
+            conn.execute("BEGIN IMMEDIATE")
             for job, result in zip(batch, results, strict=True):
                 if result is None:
                     errors += 1
                     continue
-                conn.execute(
-                    "UPDATE jobs SET fit_score=?, score_reasoning=?, scored_at=? WHERE url=?",
-                    (result["score"], f"[{result['model']}]\n{result['keywords']}\n{result['reasoning']}",
-                     now, job["url"]),
-                )
-                scored += 1
+                if store(conn,job,result,now):
+                    scored += 1
+                else:
+                    errors += 1
             conn.commit()
             log.info("Score progress: %d scored, %d deferred of %d (%.1fs elapsed)", scored, errors, len(jobs), time.time()-t0)
             progress()
