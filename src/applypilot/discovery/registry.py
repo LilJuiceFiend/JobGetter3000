@@ -46,6 +46,7 @@ CATALOG = {
     "idahoworks": ("manual_import", "https://idahoworks.gov"),
     "hackernews": ("manual_import", "https://news.ycombinator.com"),
     "himalayas": ("manual_import", "https://himalayas.app/jobs"),
+    "jobseveryhour": ("public_feed", "https://jobseveryhour.com/api/"),
 }
 
 
@@ -165,9 +166,11 @@ def seed(conn, cfg, seed_file=None):
     return added
 
 
-def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=()):
+def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=(), authorized=()):
     now = time.time() if now is None else now
     allowed = set(AUTO) | (set(approved) & OPTIONAL) if board_names is None else set(board_names)
+    if board_names is None:
+        allowed |= {p for p,t in authorized if p in OPTIONAL}
     allowed -= set(disabled)
     if not allowed or limit <= 0:
         return []
@@ -182,6 +185,11 @@ def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=()):
         ORDER BY (CASE WHEN last_attempt IS NULL THEN ? ELSE next_due END
                   - MIN(relevance,1.0)*21600), provider, token
     """, (*sorted(allowed), now, now, now-86400))]
+    if board_names is None:
+        allowed_global=set(AUTO)|(set(approved)&OPTIONAL)
+        rows=[r for r in rows if r["provider"] in allowed_global or (r["provider"],r["token"]) in authorized]
+        # Explicitly registered employer pages receive an initial chance, not a permanent priority.
+        rows.sort(key=lambda r: (0 if r["provenance"]=="local configuration" and r["last_attempt"] is None else 1))
     if board_names is not None or len(rows) <= limit:
         return rows[:limit]
     # Reserve one third of available slots for revisits, even while hundreds
@@ -229,7 +237,7 @@ def finish(conn, provider, token, status, *, new=0, seen=0, now=None, retry_afte
     conn.commit()
 
 
-def coverage(conn, approved=(), now=None):
+def coverage(conn, approved=(), now=None, *, authorized=(), disabled=()):
     now = time.time() if now is None else now
     groups = [dict(row) for row in conn.execute("""SELECT provider, mode, COUNT(*) AS registered,
         SUM(CASE WHEN last_attempt IS NOT NULL THEN 1 ELSE 0 END) AS attempted,
@@ -237,5 +245,5 @@ def coverage(conn, approved=(), now=None):
         SUM(CASE WHEN last_success >= ? THEN 1 ELSE 0 END) AS succeeded_last_day,
         SUM(new_total) AS new_jobs FROM discovery_sources GROUP BY provider,mode ORDER BY provider,mode""",
         (now-86400,))]
-    return {"registry": groups, "due_eligible": len(due(conn, 1000000, approved, now)),
+    return {"registry": groups, "due_eligible": len(due(conn, 1000000, approved, now, authorized=authorized, disabled=disabled)),
             "board_catalog": {name: {"method": value[0], "reference": value[1]} for name,value in CATALOG.items()}}
