@@ -29,6 +29,7 @@ class Controller:
         self.answer_event = threading.Event()
         self.cached = None
         self.thread = None
+        self.pending_prepare = False
 
     def status(self):
         with self.lock:
@@ -85,6 +86,7 @@ class Controller:
             self.review=None
             self.reply=None
             self.cancel.clear()
+            self.pending_prepare=False
             self.answer_event.clear()
             def execute():
                 try:
@@ -106,7 +108,10 @@ class Controller:
                             self.note("Dashboard refresh failed: "+type(exc).__name__)
                     close_connection()
                     with self.lock:
+                        prepare=(self.pending_prepare or (isinstance(self.result,dict) and self.result.get("prepare_approved") is True))
                         self.busy=False
+                        if prepare and not self.cancel.is_set() and self.kind in ("daily","decision","description"):
+                            self.run_daily(materials_only=True)
             self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
             self.thread.start()
 
@@ -201,6 +206,8 @@ class Controller:
                 conn=init_db()
                 try:
                     result=action(conn)
+                    if isinstance(result,dict) and result.get("prepare_approved") is True:
+                        self.pending_prepare=True
                     try:
                         self.refresh_checkpoint()
                     except Exception as exc:
