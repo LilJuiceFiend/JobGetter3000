@@ -18,7 +18,7 @@ def operation_root():
     return APP_DIR/"jobgetter-private"/"operations"
 
 
-def default_stages(conn,cfg,opts):
+def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:None):
     from applypilot.discovery.scheduler import discover
     from applypilot.operations_enrichment import enrich
     from applypilot.scoring.scorer import run_scoring
@@ -29,9 +29,9 @@ def default_stages(conn,cfg,opts):
                 "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"]}
     def enrichment(n):
         triage(conn)
-        return enrich(conn,n)
+        return enrich(conn,n,stop_requested=stop_requested,progress=progress)
     def scoring(n):
-        r=run_scoring(limit=n)
+        r=run_scoring(limit=n,stop_requested=stop_requested,progress=progress)
         return {"actual":r["scored"]+r["errors"],"scored":r["scored"],"errors":r["errors"],"elapsed":r["elapsed"]}
     def materials(n):
         review.initialize(conn)
@@ -42,8 +42,9 @@ def default_stages(conn,cfg,opts):
                 return False
             row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                              (job["url"],posting_hash(job))).fetchone()
-            return not row or not (row["decision"]=="dismiss" or (row["decision"]=="defer" and row["until_day"]>budget.day()))
-        r=run_materials(opts["min_score"],n,conn,job_filter=allowed)
+            return bool(row and row["decision"]=="approve")
+        r=run_materials(opts["min_score"],n,conn,job_filter=allowed,
+                        manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress)
         return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
     return {"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 
@@ -67,7 +68,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
             "application_execution":"never performed by daily runner"}
 
 
-def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False):
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False):
     from applypilot.jobgetter_router import enabled
     if not enabled():
         raise ValueError("Set JOBGETTER_ROUTING=1")
@@ -82,8 +83,8 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
         state="complete"
         try:
             using_default = stages is None
-            stages=stages if stages is not None else default_stages(conn,cfg,opts)
-            for kind in ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs"):
+            stages=stages if stages is not None else default_stages(conn,cfg,opts,stop_requested,progress)
+            for kind in (("material_jobs",) if materials_only else ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")):
                 if stop_requested():
                     state="stopped"
                     notify("Stopped between stages; completed work retained.")
@@ -132,6 +133,9 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                     results[kind]={**detail,"state":"failed","actual":count}
                     state="partial"
                 notify(kind+": "+results[kind]["state"])
+                progress()
+            if stop_requested():
+                state="stopped"
             report=build_report(conn,ident,date,state,results,cfg,opts,material_root,answer_root)
             path=review.write_reports(directory/"reports",report)
             budget.finish_run(conn,ident,state,report)
