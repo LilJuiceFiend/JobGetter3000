@@ -60,7 +60,7 @@ def test_daily_attempt_limit_in_atomic_reservation(db,monkeypatch):
 def test_review_decisions_bound_to_posting(db,approved,tmp_path):
     insert(db)
     root=approved[0]
-    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["materials_needed"]==1
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["match_review"]==1
     r.decide(db,URL,"dismiss")
     assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["dismissed"]==1
     db.execute("UPDATE jobs SET full_description=? WHERE url=?",(DESC+" updated",URL))
@@ -183,3 +183,47 @@ def test_daily_material_budget_follows_preference_without_changing_fit(db,approv
     assert result["approved"]==1
     assert db.execute("SELECT job_url FROM jobgetter_materials").fetchone()[0]==second["url"]
     assert db.execute("SELECT fit_score FROM jobs WHERE url=?",(second["url"],)).fetchone()[0]==8
+
+
+def test_workstation_approval_gate_and_exact_document_review(db,approved,tmp_path,monkeypatch):
+    from applypilot.materials import posting_hash,run_materials
+    insert(db)
+    root=approved[0]
+    job=dict(db.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+    r.initialize(db)
+    with pytest.raises(ValueError):
+        r.decide(db,URL,"approve",expected_hash="wrong")
+    assert not r.approved(db,job)
+    r.decide(db,URL,"approve",expected_hash=posting_hash(job))
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["materials_needed"]==1
+    assert run_materials(8,20,db,root,make_pdf,job_filter=lambda j:r.approved(db,j))["approved"]==1
+    q=r.queue(db,8,60,root,tmp_path/"missing")
+    assert q["counts"]["documents_review"]==1
+    bid=q["jobs"][0]["bundle_id"]
+    with pytest.raises(ValueError):
+        r.approve_documents(db,URL,posting_hash(job),"wrong",root)
+    r.approve_documents(db,URL,posting_hash(job),bid,root)
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["ready_to_apply"]==1
+    db.execute("UPDATE jobs SET full_description=? WHERE url=?",(DESC+" changed",URL))
+    db.commit()
+    assert r.queue(db,8,60,root,tmp_path/"missing")["counts"]["match_review"]==1
+
+
+def test_daily_default_materials_requires_explicit_job_approval(db,approved,monkeypatch):
+    from applypilot.materials import posting_hash
+    insert(db)
+    r.initialize(db)
+    seen=[]
+    def fake_run(min_score,n,conn,**kwargs):
+        job=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+        seen.append(kwargs["job_filter"](job))
+        return {"approved":0,"errors":0,"failed":0}
+    monkeypatch.setattr(operations,"run_materials",fake_run)
+    stage=operations.default_stages(db,{},b.settings({}))["material_jobs"]
+    stage(1)
+    job=dict(db.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+    r.decide(db,URL,"approve",expected_hash=posting_hash(job))
+    stage(1)
+    r.decide(db,URL,"dismiss")
+    stage(1)
+    assert seen==[False,True,False]
