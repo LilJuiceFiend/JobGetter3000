@@ -420,6 +420,12 @@ def _full_crawl(
 
     from applypilot.jobgetter_router import enabled
     if enabled():
+        from applypilot.discovery.board_adapters import available_boards,JOBSPY
+        sites=sorted(set(sites)&available_boards(search_cfg)&JOBSPY)
+        if not sites:
+            return {"new":0,"existing":0,"errors":0,"queries":0,"blocked":False}
+        # The JobGetter path does not use proxies to bypass access restrictions.
+        proxy=None
         opts = search_cfg.get("jobgetter", {})
         searches = sorted(searches, key=lambda item: item.get("tier", 99))
         unique = {}
