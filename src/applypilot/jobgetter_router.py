@@ -136,7 +136,7 @@ class Router:
         response.raise_for_status()
         data = response.json()
         choice = data["choices"][0]
-        if choice.get("finish_reason") not in ("stop", None):
+        if choice.get("finish_reason") != "stop":
             raise ValueError("Incomplete model response")
         return choice["message"]["content"]
 
