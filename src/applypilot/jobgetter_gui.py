@@ -114,6 +114,8 @@ def create_app(token,port,controller=None):
     def run(body:dict):
         if body.get("materials_only") is True:
             ctl.run_daily(materials_only=True)
+        elif body.get("scoring_only") is True:
+            ctl.run_daily(scoring_only=True)
         else:
             ctl.run_daily()
         return {"status":"started"}
@@ -149,6 +151,14 @@ def create_app(token,port,controller=None):
             raise ValueError()
         ctl.respond(nonce,reply)
         return {"status":"recorded"}
+
+    @app.post("/api/rescore")
+    def rescore(body:dict):
+        from applypilot.scoring.review_requests import request
+        def action(conn):
+            request(conn,body["url"],body.get("posting_hash"))
+            return {"status":"reassessment_queued"}
+        return ctl.short_action("rescore",action) or {"status":"started"}
 
     @app.post("/api/duplicate-search")
     def duplicate_search(body:dict):
