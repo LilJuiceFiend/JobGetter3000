@@ -29,7 +29,7 @@ function renderSnapshot(){if(!snapshot)return;const report=snapshot.report||{},i
  table($("incomplete"),["Posting","Source","Location","Next action"],(q.incomplete_sample||[]).map(j=>{
  const a=el("div",null,"actions");
  a.append(button("View job & documents",()=>details(j.url),"secondary",true),
- button("Add description",()=>{const description=prompt("Paste the full job description (not a summary)");if(description)act("description",{url:j.url,posting_hash:j.posting_hash,description});},"secondary","review"),
+ button("Add description",()=>{const description=prompt("Paste the full job description (not a summary)");if(description){const approve=confirm("Approve this exact description for tailoring now? Cancel saves the description for normal scoring.");act("description",{url:j.url,posting_hash:j.posting_hash,description,approve});}},"secondary","review"),
  button(j.approved?"Provisionally approved":"Approve provisionally",()=>decide(j,"approve"),"secondary","review"),
  button("Reject job",()=>decide(j,"dismiss"),"secondary","review"));
  return [link(j.application_url||j.url,j.title),j.site,j.location,a];
@@ -43,11 +43,11 @@ function renderJobs(){if(!snapshot)return;const q=snapshot.report.review||{},ter
  if(j.state==="match_review")actions.append(button("Approve for tailoring",()=>decide(j,"approve"),"primary","review"));
  if(j.state==="materials_needed")actions.append(button("Prepare approved jobs",()=>act("run",{materials_only:true}),"primary"));
  if(j.state==="documents_review")actions.append(button("Review documents",()=>details(j.url),"primary",true));
- if(j.state==="ready_to_apply")actions.append(button("Download résumé",()=>details(j.url),"primary",true));
+ if(j.state==="ready_to_apply")actions.append(button("Get application documents",()=>details(j.url),"primary",true));
  if(j.state==="inspection"){actions.append(button("Inspect form",()=>act("application",{url:j.url,submit:false})),button("Review & submit",()=>act("application",{url:j.url,submit:true}),"primary"));}if(j.direct_route)actions.append(button("Refresh posting",()=>{if(confirm("Refresh this exact requisition? Its old assessment is retained in history and it must be rescored and prepared again."))act("refresh-posting",{url:j.url,confirmed:true});}));
  actions.append(button("Mark as applied",()=>{if(confirm("Did you actually submit this application?"))act("manual",{url:j.url,confirmed:true});},"secondary","review"),button("Reject job",()=>decide(j,"dismiss"),"secondary","review"),button("Review later",()=>{const d=prompt("Defer until (YYYY-MM-DD)");if(d)decide(j,"defer",d);},"secondary","review"));card.append(top,el("span",nice(j.state),"tag"),el("p",j.reason),actions);$("jobs").append(card);}
  if(!matches.length)empty($("jobs"),"No matching jobs in the current review snapshot.");
- if($("show-deferred").checked){const box=el("article",null,"panel");box.append(el("h2","Saved review decisions"));for(const j of snapshot.decisions||[]){const row=el("div",null,"budget-label");row.append(el("span",(j.title||j.job_url)+" · "+nice(j.decision)+(j.until_day?" until "+j.until_day:"")),button("Restore",()=>act("decision",{url:j.job_url,decision:"restore"})));box.append(row);}$("jobs").append(box);}
+ if($("show-deferred").checked){const box=el("article",null,"panel");box.append(el("h2","Saved review decisions"));for(const j of snapshot.decisions||[]){const row=el("div",null,"budget-label");row.append(el("span",(j.title||j.job_url)+" · "+nice(j.decision)+(j.until_day?" until "+j.until_day:"")),button("Restore",()=>act("decision",{url:j.job_url,decision:"restore"}),"secondary","review"));box.append(row);}$("jobs").append(box);}
 }
 function openFeedback(j){feedbackJob=j;$("feedback-title").textContent=j.title||"Posting";$("feedback-rating").value=j.preference?.feedback?.rating||"good";$("feedback-note").value=j.preference?.feedback?.note||"";$("match-feedback").showModal();}
 $("close-feedback").onclick=()=>{$("match-feedback").close();feedbackJob=null;};
