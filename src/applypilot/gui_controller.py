@@ -110,7 +110,7 @@ class Controller:
                     with self.lock:
                         prepare=(self.pending_prepare or (isinstance(self.result,dict) and self.result.get("prepare_approved") is True))
                         self.busy=False
-                        if prepare and not self.cancel.is_set() and self.kind in ("daily","decision","description"):
+                        if prepare and not self.cancel.is_set() and self.kind in ("daily","decision","description","regenerate"):
                             self.run_daily(materials_only=True)
             self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
             self.thread.start()
@@ -122,7 +122,7 @@ class Controller:
             owner=threading.get_ident()
             prefixes=("Evaluating jobs ","Retrying job: ","Score progress:",
                       "Scoring/provider request: ","Local model request: ",
-                      "Cloud model ","Batch failed (","Single score failed (")
+                      "Cloud model ","Batch failed (","Single score failed (","Preparing tailored documents: ","Tailoring fell back (")
             controller=self
             class ProgressHandler(logging.Handler):
                 def emit(self, record):
@@ -132,7 +132,7 @@ class Controller:
                             controller.note(time.strftime("%H:%M:%S")+"  "+message)
             handler=ProgressHandler()
             loggers=[logging.getLogger(name) for name in (
-                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router")]
+                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router","applypilot.materials")]
             levels=[logger.level for logger in loggers]
             try:
                 for logger in loggers:
@@ -202,7 +202,7 @@ class Controller:
         # No other operation (particularly submission or source mutation) can
         # bypass the process lock. Commit each decision before acknowledging.
         with self.lock:
-            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore"):
+            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore","availability","regenerate"):
                 conn=init_db()
                 try:
                     result=action(conn)
