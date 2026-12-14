@@ -326,6 +326,11 @@ def get_stats(conn: sqlite3.Connection | None = None) -> dict:
             "AND tailored_resume_path IS NULL AND " + ACTIVE_SQL
         ).fetchone()[0]
 
+    if enabled():
+        stats["score_ready"]=conn.execute("SELECT COUNT(*) FROM jobs WHERE COALESCE(full_description,'')<>'' AND fit_score IS NULL AND applied_at IS NULL AND COALESCE(apply_status,'') IN ('','failed') AND "+ACTIVE_SQL).fetchone()[0]
+        stats["needs_description"]=conn.execute("SELECT COUNT(*) FROM jobs WHERE COALESCE(full_description,'')='' AND fit_score IS NULL AND applied_at IS NULL AND COALESCE(apply_status,'') IN ('','failed') AND "+ACTIVE_SQL).fetchone()[0]
+        stats["excluded_unscored"]=stats["total"]-stats["scored"]-stats["score_ready"]-stats["needs_description"]
+
     # Application stage
     stats["applied"] = conn.execute(
         "SELECT COUNT(*) FROM jobs WHERE applied_at IS NOT NULL"
@@ -413,7 +418,7 @@ def get_jobs_by_stage(conn: sqlite3.Connection | None = None,
         "discovered": "1=1",
         "pending_detail": "detail_scraped_at IS NULL",
         "enriched": "full_description IS NOT NULL",
-        "pending_score": "full_description IS NOT NULL AND fit_score IS NULL",
+        "pending_score": "COALESCE(full_description,'')<>'' AND fit_score IS NULL AND applied_at IS NULL AND COALESCE(apply_status,'') IN ('','failed')",
         "scored": "fit_score IS NOT NULL",
         "pending_tailor": (
             "fit_score >= ? AND full_description IS NOT NULL "
