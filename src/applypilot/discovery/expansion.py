@@ -44,7 +44,9 @@ def registration(cfg,url,name,confirmed,basis=""):
         if len(basis.strip())<12:
             raise ValueError("Document access permission")
         opts.setdefault("employer_permissions",{}).setdefault(p,{})[t]={"basis":basis.strip(),"confirmed_at":time.time()}
-    boards=opts.setdefault("public_boards",[])
+    if opts.get("public_boards") is None:
+        opts["public_boards"]=[]
+    boards=opts["public_boards"]
     if not isinstance(boards,list):
         raise ValueError("Invalid employer list")
     if not any(x.get("provider")==p and x.get("token")==t for x in boards):
