@@ -1,5 +1,6 @@
 """Local GUI task controller. One operation at a time; no unattended submission."""
 from __future__ import annotations
+import logging
 import threading
 import secrets
 import time
@@ -99,8 +100,33 @@ class Controller:
 
     def run_daily(self):
         def work():
-            report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set)
-            return {"status":report["state"],"run_id":report["run_id"]}
+            # Forward only selected scoring messages from this worker. Never
+            # capture HTTP bodies, credentials, prompts or arbitrary loggers.
+            owner=threading.get_ident()
+            prefixes=("Evaluating jobs ","Retrying job: ","Score progress:",
+                      "Scoring/provider request: ","Local model request: ",
+                      "Cloud model ","Batch failed (","Single score failed (")
+            controller=self
+            class ProgressHandler(logging.Handler):
+                def emit(self, record):
+                    if record.thread==owner:
+                        message=record.getMessage()
+                        if message.startswith(prefixes):
+                            controller.note(time.strftime("%H:%M:%S")+"  "+message)
+            handler=ProgressHandler()
+            loggers=[logging.getLogger(name) for name in (
+                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router")]
+            levels=[logger.level for logger in loggers]
+            try:
+                for logger in loggers:
+                    logger.addHandler(handler)
+                    logger.setLevel(logging.INFO)
+                report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set)
+                return {"status":report["state"],"run_id":report["run_id"]}
+            finally:
+                for logger,level in zip(loggers,levels):
+                    logger.removeHandler(handler)
+                    logger.setLevel(level)
         self.start("daily",work)
 
     def application(self,url,submit):
