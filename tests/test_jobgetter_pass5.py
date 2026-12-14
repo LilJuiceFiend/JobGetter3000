@@ -227,3 +227,53 @@ def test_daily_default_materials_requires_explicit_job_approval(db,approved,monk
     r.decide(db,URL,"dismiss")
     stage(1)
     assert seen==[False,True,False]
+
+
+def test_manual_duplicate_survives_triage_and_blocks_second_application(db,monkeypatch):
+    from applypilot import duplicates
+    from applypilot.jobgetter_triage import triage
+    from applypilot.materials import posting_hash
+    original={**POST,"url":"https://example.invalid/job/1001","application_url":None}
+    alias={**POST,"url":"https://example.invalid/job/2002","application_url":None}
+    insert(db,original)
+    insert(db,alias)
+    def get(url):
+        return dict(db.execute("SELECT * FROM jobs WHERE url=?",(url,)).fetchone())
+    original,alias=get(original["url"]),get(alias["url"])
+    assert not ledger.find_conflict(db,original)
+    with pytest.raises(ValueError):
+        duplicates.mark(db,alias["url"],original["url"],"stale",posting_hash(original))
+    duplicates.mark(db,alias["url"],original["url"],posting_hash(alias),posting_hash(original))
+    triage(db,Policy())
+    assert get(alias["url"])["jobgetter_state"]=="duplicate"
+    assert duplicates.search(db,alias["url"],original["title"])[0]["url"]==original["url"]
+    assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]==2
+    ledger.manual_applied(db,original)
+    assert ledger.find_conflict(db,alias)
+    with pytest.raises(ValueError):
+        ledger.manual_applied(db,alias)
+    duplicates.restore(db,alias["url"],original["url"])
+    assert not duplicates.links(db)
+    assert ledger.find_conflict(db,alias)  # reservation preserved identity history
+
+
+def test_targeted_reassessment_preserves_previous_score(db):
+    from applypilot.scoring import review_requests as requests
+    from applypilot.materials import posting_hash
+    insert(db)
+    job=dict(db.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+    old=job["fit_score"]
+    with pytest.raises(ValueError):
+        requests.request(db,URL,"stale")
+    requests.request(db,URL,posting_hash(job))
+    assert requests.pending(db,1)[0]["url"]==URL
+    assert db.execute("SELECT fit_score FROM jobs WHERE url=?",(URL,)).fetchone()[0]==old
+    replacement={"score":9,"model":"fixture","keywords":"C#","reasoning":"Strong match."}
+    assert requests.store(db,job,replacement,"2026-12-14T12:00:00Z")
+    db.commit()
+    assert not requests.pending(db,1)
+    assert db.execute("SELECT fit_score FROM jobs WHERE url=?",(URL,)).fetchone()[0]==9
+    assert db.execute("SELECT fit_score FROM jobgetter_score_history WHERE job_url=?",(URL,)).fetchone()[0]==old
+    db.execute("UPDATE jobs SET full_description=? WHERE url=?",(DESC+" updated",URL))
+    db.commit()
+    assert not requests.store(db,job,replacement,"2026-12-14T12:01:00Z")

@@ -115,7 +115,7 @@ class Controller:
             self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
             self.thread.start()
 
-    def run_daily(self,materials_only=False):
+    def run_daily(self,materials_only=False,scoring_only=False):
         def work():
             # Forward only selected scoring messages from this worker. Never
             # capture HTTP bodies, credentials, prompts or arbitrary loggers.
@@ -139,7 +139,7 @@ class Controller:
                     logger.addHandler(handler)
                     logger.setLevel(logging.INFO)
                 report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set,
-                                        progress=self.safe_checkpoint,materials_only=materials_only)
+                                        progress=self.safe_checkpoint,materials_only=materials_only,scoring_only=scoring_only)
                 return {"status":report["state"],"run_id":report["run_id"]}
             finally:
                 for logger,level in zip(loggers,levels):
@@ -202,7 +202,7 @@ class Controller:
         # No other operation (particularly submission or source mutation) can
         # bypass the process lock. Commit each decision before acknowledging.
         with self.lock:
-            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval"):
+            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore"):
                 conn=init_db()
                 try:
                     result=action(conn)

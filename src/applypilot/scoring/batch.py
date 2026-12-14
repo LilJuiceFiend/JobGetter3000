@@ -62,7 +62,7 @@ def score_batch(router, resume, summary, jobs, policy=None):
         validate = lambda text: parse_batch(text, len(jobs))
     local = build(resume, jobs)
     cloud = build(summary, jobs) if summary else None
-    results, model = router.complete("score", local, cloud, validate, max_tokens=3072 if policy is not None else 2048)
+    results, model = router.complete("score", local, cloud, validate, max_tokens=4096 if policy is not None else 2048)
     for result in results:
         result["model"] = model
     return results

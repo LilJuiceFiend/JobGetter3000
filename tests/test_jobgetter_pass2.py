@@ -55,7 +55,7 @@ def test_weighted_math_and_schema():
     assert weighted_score(8, 6, 7, 10, 10) == (8, 7.85)
     job = {"title": "Developer", "location": "Remote US", "salary": "$120k-$150k"}
     row = {"id": 0, "technical": 8, "transferable": 6, "seniority": 7,
-           "keywords": ["C#"], "gaps": ["experience not evidenced"], "reasoning": "Strong"}
+           "keywords": ["C#"], "gaps": ["experience not evidenced"], "reasoning": "Strong match."}
     result = parse_weighted(json.dumps([row]), [job], P)[0]
     assert result["score"] == 8 and result["components"]["salary"] == 10
     row["technical"] = True
@@ -137,3 +137,14 @@ def test_source_stops_on_rate_limit(tmp_path, monkeypatch):
         assert len(calls) == 2 and stats["errors"] == 2
     finally:
         close_connection(path)
+
+
+def test_incomplete_weighted_assessment_rejected():
+    job={"title":"Developer","location":"Remote US","salary":"$120k-$150k"}
+    row={"id":0,"technical":8,"transferable":6,"seniority":7,"keywords":["C#"],
+         "gaps":["experience not evidenced"],"reasoning":"Cloud experience is more AWS focused, which is"}
+    with pytest.raises(ValueError,match="complete sentence"):
+        parse_weighted(json.dumps([row]),[job],P)
+    row["reasoning"]="Strong backend match. Azure experience is not established."
+    result=parse_weighted(json.dumps([row]),[job],P)[0]
+    assert "Azure experience is not established." in result["reasoning"]

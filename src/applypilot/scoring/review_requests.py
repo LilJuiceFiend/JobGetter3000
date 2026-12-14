@@ -1,0 +1,58 @@
+"""Durable opt-in rescore requests; retain the old score until a valid replacement."""
+from datetime import datetime,timezone
+from applypilot.materials import posting_hash
+
+def initialize(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS jobgetter_rescore_requests (
+            job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, requested_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jobgetter_score_history (
+            id INTEGER PRIMARY KEY, job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL,
+            fit_score INTEGER, score_reasoning TEXT, scored_at TEXT, archived_at TEXT NOT NULL
+        );
+    """)
+
+def request(conn,url,expected):
+    from applypilot.apply import workflow,ledger
+    workflow.setup(conn)
+    initialize(conn)
+    job=workflow.job_for(conn,url)
+    if expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected") or ledger.find_conflict(conn,job):
+        raise ValueError("Posting changed or protected")
+    conn.execute("INSERT INTO jobgetter_rescore_requests VALUES(?,?,?) ON CONFLICT(job_url) DO UPDATE SET posting_sha256=excluded.posting_sha256,requested_at=excluded.requested_at",
+                 (url,expected,datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+
+def pending(conn,limit):
+    initialize(conn)
+    rows=conn.execute("""SELECT j.*,r.posting_sha256 AS requested_hash FROM jobgetter_rescore_requests r
+        JOIN jobs j ON j.url=r.job_url WHERE COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected')
+        AND j.applied_at IS NULL AND COALESCE(j.apply_status,'') NOT IN ('applied','in_progress','submitted','uncertain')
+        AND COALESCE(j.full_description,'')<>'' ORDER BY r.requested_at""")
+    jobs=[]
+    for row in rows:
+        job=dict(row)
+        if job.pop("requested_hash")!=posting_hash(job):
+            continue
+        jobs.append(job)
+        if limit>0 and len(jobs)>=limit:
+            break
+    return jobs
+
+def store(conn,job,result,now):
+    """Caller commits batch. Never replace an assessment for a changed posting."""
+    row=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
+    if not row:
+        return False
+    current=dict(row)
+    digest=posting_hash(job)
+    if posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
+        return False
+    if current.get("fit_score") is not None:
+        conn.execute("INSERT INTO jobgetter_score_history(job_url,posting_sha256,fit_score,score_reasoning,scored_at,archived_at) VALUES(?,?,?,?,?,?)",
+                     (job["url"],digest,current["fit_score"],current.get("score_reasoning"),current.get("scored_at"),now))
+    conn.execute("UPDATE jobs SET fit_score=?,score_reasoning=?,scored_at=? WHERE url=?",
+                 (result["score"],f"[{result['model']}]\n{result['keywords']}\n{result['reasoning']}",now,job["url"]))
+    conn.execute("DELETE FROM jobgetter_rescore_requests WHERE job_url=? AND posting_sha256=?",(job["url"],digest))
+    return True

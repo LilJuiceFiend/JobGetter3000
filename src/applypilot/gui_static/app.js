@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const fragment=new URLSearchParams(location.hash.slice(1));
 let token=fragment.get("session")||sessionStorage.getItem("jg-session")||"";
 if(fragment.has("session")){sessionStorage.setItem("jg-session",token);history.replaceState(null,"",location.pathname);}
+let duplicateJob=null;
 let state={},snapshot=null,revision=null,source=null,pending=null,rendered=null,polling=false,lastResult=null,feedbackJob=null;
 const labels={overview:"Overview",queue:"Job review",history:"Applications",sources:"Discovery sources",settings:"Settings & approvals",
  discovery_runs:"Discovery cycles",enrichment_jobs:"Enrichment attempts",scoring_jobs:"Scoring attempts",material_jobs:"Material bundles",
@@ -16,7 +17,7 @@ function link(url,label){try{const u=new URL(url);if(u.protocol==="https:"&&!u.u
 function notice(text,error=false){$("notice").textContent=text||"";$("notice").classList.toggle("error",error);}
 async function api(path,body){const options={headers:{"X-JobGetter-Session":token},cache:"no-store"};if(body!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(body);}
  const res=await fetch("/api/"+path,options);if(!res.ok){let msg="Request failed ("+res.status+")";try{const e=await res.json();msg=e.error||msg;}catch{}throw Error(msg);}return res.json();}
-async function act(path,body={}){try{lastResult=null;await api(path,body);await poll();}catch(e){notice(e.message,true);}}
+async function act(path,body={}){try{lastResult=null;await api(path,body);await poll();return true;}catch(e){notice(e.message,true);return false;}}
 function table(parent,heads,rows){parent.replaceChildren();if(!rows.length){empty(parent,"No records yet.");return;}const wrap=el("div",null,"scroll-table"),t=el("table"),head=el("thead"),hr=el("tr"),tb=el("tbody");for(const h of heads)hr.append(el("th",h));head.append(hr);t.append(head);for(const row of rows){const tr=el("tr");for(const x of row){const td=el("td");td.append(x instanceof Node?x:document.createTextNode(String(x??"")));tr.append(td);}tb.append(tr);}t.append(tb);wrap.append(t);parent.append(wrap);}
 function metric(label,value){const n=el("div",null,"metric");n.append(el("span",label),el("strong",value??0));return n;}
 function setPage(page){for(const node of document.querySelectorAll(".page"))node.hidden=node.id!==page;for(const nav of document.querySelectorAll(".nav"))nav.classList.toggle("active",nav.dataset.page===page);$("page-title").textContent=labels[page];$("subtitle").textContent={overview:"Your daily search, organized.",queue:"Review the highest-fit jobs and decide what happens next.",history:"Track verified, manual and uncertain outcomes.",sources:"See what your search actually reached.",settings:"Control your daily workload and approved inputs."}[page];if(page==="settings"&&!revision)loadSettings();}
@@ -31,23 +32,64 @@ function renderSnapshot(){if(!snapshot)return;const report=snapshot.report||{},i
  a.append(button("View job & documents",()=>details(j.url),"secondary",true),
  button("Add description",()=>{const description=prompt("Paste the full job description (not a summary)");if(description){const approve=confirm("Approve this exact description for tailoring now? Cancel saves the description for normal scoring.");act("description",{url:j.url,posting_hash:j.posting_hash,description,approve});}},"secondary","review"),
  button(j.approved?"Provisionally approved":"Approve provisionally",()=>decide(j,"approve"),"secondary","review"),
- button("Reject job",()=>decide(j,"dismiss"),"secondary","review"));
+ button("Reject job",()=>decide(j,"dismiss"),"secondary","review"),button("Mark as duplicate",()=>openDuplicate(j),"secondary","review"));
  return [link(j.application_url||j.url,j.title),j.site,j.location,a];
  }));
  renderJobs();renderHistory();
 }
+async function duplicateSearch(){
+ if(!duplicateJob)return;
+ const original=duplicateJob;
+ try{
+  const data=await api("duplicate-search",{url:original.url,term:$("duplicate-term").value});
+  if(duplicateJob!==original)return;
+  const results=$("duplicate-results");results.replaceChildren();
+  for(const j of data.jobs||[]){
+   const panel=el("article",null,"job");
+   panel.append(el("h3",j.title||"Untitled"),el("p",[j.site,j.location,j.applied_at?"Already applied":j.has_description?"Full description available":"Incomplete description"].filter(Boolean).join(" · ")),
+    link(j.application_url||j.url,"Open original posting"),
+    button("Keep this posting",async()=>{if(!confirm("These are the same requisition? Keep this posting and hide the duplicate."))return;
+      if(await act("duplicate",{url:original.url,target:j.url,posting_hash:original.posting_hash,target_hash:j.posting_hash,confirmed:true})){$("duplicate-dialog").close();duplicateJob=null;}
+    },"primary","review"));
+   results.append(panel);
+  }
+  if(!results.children.length)empty(results,"No results. Try a shorter title or the employer name.");
+ }catch(e){notice(e.message,true);}
+}
+function openDuplicate(j){duplicateJob=j;$("duplicate-title").textContent=j.title||"Posting";$("duplicate-term").value=j.title||"";$("duplicate-results").replaceChildren();$("duplicate-dialog").showModal();duplicateSearch();}
+$("close-duplicate").onclick=()=>{$("duplicate-dialog").close();duplicateJob=null;};
+$("duplicate-search").onclick=duplicateSearch;
+$("duplicate-term").onkeydown=e=>{if(e.key==="Enter")duplicateSearch();};
+function assessmentText(raw){
+ if(!raw)return "Not scored";
+ const lines=raw.split("\n");
+ const provider=lines[0].match(/^\[([^\]]+)\]$/);
+ if(!provider)return "Earlier assessment (legacy format; may be incomplete). Request reassessment for a complete result.\n\n"+raw;
+ const keywords=lines[1]||"";
+ const summary=[],sections=[];
+ for(const l of lines.slice(2)){
+   const match=l.match(/^(Components|Gaps|Flags): (.*)$/);
+   if(!match){summary.push(l);continue;}
+   try{
+    const v=JSON.parse(match[2]);
+    if(match[1]==="Components")sections.push("SCORE BREAKDOWN\n"+Object.entries(v).map(([k,n])=>nice(k)+": "+n+"/10").join("\n"));
+    else sections.push((match[1]==="Gaps"?"QUALIFICATION GAPS":"ELIGIBILITY / REVIEW FLAGS")+"\n"+(v.length?v.map(x=>"• "+x).join("\n"):"None reported"));
+   }catch{sections.push(l);}
+ }
+ return ["MATCHING SKILLS\n"+(keywords||"None reported"),"ASSESSMENT\n"+summary.join("\n"),...sections,"Scoring model: "+provider[1]].join("\n\n");
+}
 function decide(j,decision,until){return act("decision",{url:j.url,posting_hash:j.posting_hash,decision,until});}
 function renderJobs(){if(!snapshot)return;const q=snapshot.report.review||{},term=$("search").value.toLowerCase(),filter=$("filter").value;
  $("jobs").replaceChildren();let matches=(q.jobs||[]).filter(j=>(!filter||j.state===filter)&&[j.title,j.site,j.location,j.salary].join(" ").toLowerCase().includes(term));
- for(const j of matches){const card=el("article",null,"job"),top=el("div",null,"job-top"),left=el("div");left.append(el("h3",j.title||"Untitled posting"),el("p",[j.site,j.location,j.salary||"Salary not disclosed"].filter(Boolean).join(" · ")));top.append(left,el("span",j.score==null?"Unscored":j.score+"/10 fit","score"));if(j.preference){const adj=j.preference.adjustment;left.append(el("p","Preference: "+(adj>0?"+":"")+adj+" · "+j.preference.reason+(j.preference.feedback?" · "+nice(j.preference.feedback.rating):"")));}const actions=el("div",null,"actions");actions.append(button("View job & documents",()=>details(j.url),"secondary",true),link(j.application_url||j.url,"Open posting"));if(j.posting_hash)actions.append(button("Match feedback",()=>openFeedback(j),"secondary","review"));
+ for(const j of matches){const card=el("article",null,"job"),top=el("div",null,"job-top"),left=el("div");left.append(el("h3",j.title||"Untitled posting"),el("p",[j.site,j.location,j.salary||"Salary not disclosed"].filter(Boolean).join(" · ")));top.append(left,el("span",j.score==null?"Unscored":j.score+"/10 fit","score"));if(j.preference){const adj=j.preference.adjustment;left.append(el("p","Preference: "+(adj>0?"+":"")+adj+" · "+j.preference.reason+(j.preference.feedback?" · "+nice(j.preference.feedback.rating):"")));}const actions=el("div",null,"actions");actions.append(button("View job & documents",()=>details(j.url),"secondary",true),link(j.application_url||j.url,"Open posting"));if(j.posting_hash)actions.append(button("Match feedback",()=>openFeedback(j),"secondary","review"),button("Mark as duplicate",()=>openDuplicate(j),"secondary","review"),button(j.rescore_pending?"Reassessment queued":"Reassess fit",()=>act("rescore",{url:j.url,posting_hash:j.posting_hash}),"secondary","review"));
  if(j.state==="match_review")actions.append(button("Approve for tailoring",()=>decide(j,"approve"),"primary","review"));
  if(j.state==="materials_needed")actions.append(button("Prepare approved jobs",()=>act("run",{materials_only:true}),"primary"));
  if(j.state==="documents_review")actions.append(button("Review documents",()=>details(j.url),"primary",true));
- if(j.state==="ready_to_apply")actions.append(button("Get application documents",()=>details(j.url),"primary",true));
+ if(j.state==="ready_to_apply")actions.append(button("Download résumé",()=>downloadMaterial(j,"resume.pdf"),"primary",true),button("Copy cover letter",()=>copyCover(j),"secondary",true));
  if(j.state==="inspection"){actions.append(button("Inspect form",()=>act("application",{url:j.url,submit:false})),button("Review & submit",()=>act("application",{url:j.url,submit:true}),"primary"));}if(j.direct_route)actions.append(button("Refresh posting",()=>{if(confirm("Refresh this exact requisition? Its old assessment is retained in history and it must be rescored and prepared again."))act("refresh-posting",{url:j.url,confirmed:true});}));
  actions.append(button("Mark as applied",()=>{if(confirm("Did you actually submit this application?"))act("manual",{url:j.url,confirmed:true});},"secondary","review"),button("Reject job",()=>decide(j,"dismiss"),"secondary","review"),button("Review later",()=>{const d=prompt("Defer until (YYYY-MM-DD)");if(d)decide(j,"defer",d);},"secondary","review"));card.append(top,el("span",nice(j.state),"tag"),el("p",j.reason),actions);$("jobs").append(card);}
  if(!matches.length)empty($("jobs"),"No matching jobs in the current review snapshot.");
- if($("show-deferred").checked){const box=el("article",null,"panel");box.append(el("h2","Saved review decisions"));for(const j of snapshot.decisions||[]){const row=el("div",null,"budget-label");row.append(el("span",(j.title||j.job_url)+" · "+nice(j.decision)+(j.until_day?" until "+j.until_day:"")),button("Restore",()=>act("decision",{url:j.job_url,decision:"restore"}),"secondary","review"));box.append(row);}$("jobs").append(box);}
+ if($("show-deferred").checked){const box=el("article",null,"panel");box.append(el("h2","Saved review decisions"));for(const j of snapshot.decisions||[]){const row=el("div",null,"budget-label");row.append(el("span",(j.title||j.job_url)+" · "+nice(j.decision)+(j.until_day?" until "+j.until_day:"")),button("Restore",()=>act("decision",{url:j.job_url,decision:"restore"}),"secondary","review"));box.append(row);}for(const d of q.manual_duplicates||[]){const row=el("div",null,"budget-label");row.append(el("span",(d.title||d.duplicate_url)+" → "+(d.canonical_title||d.canonical_url)+" · Duplicate"),link(d.canonical_url,"Original"),button("Restore duplicate",()=>act("duplicate",{url:d.duplicate_url,target:d.canonical_url,confirmed:true,restore:true}),"secondary","review"));box.append(row);}$("jobs").append(box);}
 }
 function openFeedback(j){feedbackJob=j;$("feedback-title").textContent=j.title||"Posting";$("feedback-rating").value=j.preference?.feedback?.rating||"good";$("feedback-note").value=j.preference?.feedback?.note||"";$("match-feedback").showModal();}
 $("close-feedback").onclick=()=>{$("match-feedback").close();feedbackJob=null;};
@@ -63,15 +105,16 @@ function materialFilename(d,name){
  return clean+"-"+id+"-"+name;
 }
 async function downloadMaterial(d,name){try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");const u=URL.createObjectURL(await res.blob()),a=el("a");a.href=u;a.download=materialFilename(d,name);a.click();setTimeout(()=>URL.revokeObjectURL(u),30000);}catch(e){notice(e.message,true);}}
+async function copyCover(d){try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name:"cover.txt"}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");await navigator.clipboard.writeText(await res.text());notice("Cover letter copied.");}catch(e){notice(e.message,true);}}
 async function details(url){try{const d=await api("job-detail",{url});const actions=$("detail-actions");actions.replaceChildren();for(const name of d.available_files||[])actions.append(button("Download "+name,()=>downloadMaterial(d,name),"secondary",true));if(d.cover)actions.append(button("Copy cover letter",async()=>{try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name:"cover.txt"}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");await navigator.clipboard.writeText(await res.text());notice("Cover letter copied.");}catch(e){notice(e.message,true);}},"secondary",true));const job=(snapshot?.report?.review?.jobs||[]).find(j=>j.url===d.url);
  if(job?.state==="documents_review"&&d.bundle_id===job.bundle_id)actions.append(button("Approve documents",()=>{if(confirm("I reviewed the exact resume and cover letter and approve their use.")){ $("details").close();act("document-approval",{url:d.url,posting_hash:job.posting_hash,bundle_id:d.bundle_id,confirmed:true});}},"primary","review"));
- if(d.material_mode)actions.append(el("span",d.material_mode==="original"?"Approved original resume":"Approved bullet reordering","tag"));$("detail-title").textContent=d.title||"Job details";$("detail-content").textContent=[d.location,d.salary||"Salary not disclosed","\nPOSTING\n"+(d.full_description||(d.description?"INCOMPLETE SOURCE EXCERPT (not a verified full posting):\n"+d.description:"No description")),"\nFIT ASSESSMENT\n"+(d.score_reasoning||"Not scored"),d.resume?"\nVERIFIED RESUME TEXT\n"+d.resume:"",d.cover?"\nPREPARED COVER\n"+d.cover:""].join("\n");$("details").showModal();}catch(e){notice(e.message,true);}}
+ if(d.material_mode)actions.append(el("span",d.material_mode==="original"?"Approved original resume":"Approved bullet reordering","tag"));$("detail-title").textContent=d.title||"Job details";$("detail-content").textContent=[d.location,d.salary||"Salary not disclosed","\nPOSTING\n"+(d.full_description||(d.description?"INCOMPLETE SOURCE EXCERPT (not a verified full posting):\n"+d.description:"No description")),"\nFIT ASSESSMENT\n"+assessmentText(d.score_reasoning),d.resume?"\nVERIFIED RESUME TEXT\n"+d.resume:"",d.cover?"\nPREPARED COVER\n"+d.cover:""].join("\n");$("details").showModal();}catch(e){notice(e.message,true);}}
 async function loadSettings(){try{const d=await api("settings");revision=d.revision;$("settings-fields").replaceChildren();for(const [k,v] of Object.entries(d.values)){const row=el("label",null,"settings-row");row.append(el("span",nice(k)));const input=el("input");input.type="number";input.min=["min_score","review_items"].includes(k)?1:0;input.max=d.maxima[k];input.step=1;input.value=v;input.dataset.key=k;row.append(input);$("settings-fields").append(row);}}catch(e){notice(e.message,true);}}
 async function loadSource(){try{source=await api("source");$("source-text").textContent=source.available?source.text:"Original resume.txt and resume.pdf are required in the configured data directory.";$("source-confirm").checked=false;$("source-pdf").disabled=!source.available;$("approve-source").disabled=!source.available;}catch(e){notice(e.message,true);}}
 function showReview(r){if(!r){if($("review-dialog").open)$("review-dialog").close();pending=null;$("review-content").textContent="";$("review-reply").value="";return;}if(pending===r.id)return;pending=r.id;$("review-content").textContent=r.lines.join("\n\n");$("review-prompt").textContent=r.prompt;$("review-reply").value="";if(!$("review-dialog").open)$("review-dialog").showModal();}
-async function poll(){if(polling)return;polling=true;try{const oldBusy=state.busy;state=await api("status");snapshot=state.snapshot;const key=JSON.stringify(snapshot);if(key!==rendered||oldBusy!==state.busy){rendered=key;renderSnapshot();}$("activity").hidden=!state.busy;$("activity-title").textContent=nice(state.kind||"Working");$("progress").textContent=(state.messages||[]).join("\n")||(state.stop_requested?"Stop requested; waiting for safe boundary.":"Working…");$("start").disabled=state.busy;$("prepare").disabled=state.busy;$("refresh").disabled=state.busy;$("stop").hidden=!state.busy;$("stop").disabled=state.stop_requested;for(const id of ["save-settings","load-source","load-answers","approve-answers","recover"])$(id).disabled=state.busy;$("approve-source").disabled=state.busy||!source?.available;showReview(state.review);const resultKey=JSON.stringify([state.kind,state.result]);if(!state.busy&&state.result&&(oldBusy||resultKey!==lastResult)){lastResult=resultKey;notice("Result: "+nice(state.result.status)+(state.result.reason?" · "+state.result.reason:"")+(state.result.blockers?.length?" · "+state.result.blockers.join("; "):""),["uncertain","review_required"].includes(state.result.status));if(state.kind==="settings")loadSettings();}}catch(e){notice(e.message+" · Reopen the private launcher URL if needed.",true);}finally{polling=false;}}
+async function poll(){if(polling)return;polling=true;try{const oldBusy=state.busy;state=await api("status");snapshot=state.snapshot;const key=JSON.stringify(snapshot);if(key!==rendered||oldBusy!==state.busy){rendered=key;renderSnapshot();}$("activity").hidden=!state.busy;$("activity-title").textContent=nice(state.kind||"Working");$("progress").textContent=(state.messages||[]).join("\n")||(state.stop_requested?"Stop requested; waiting for safe boundary.":"Working…");$("start").disabled=state.busy;$("score-pending").disabled=state.busy;$("prepare").disabled=state.busy;$("refresh").disabled=state.busy;$("stop").hidden=!state.busy;$("stop").disabled=state.stop_requested;for(const id of ["save-settings","load-source","load-answers","approve-answers","recover"])$(id).disabled=state.busy;$("approve-source").disabled=state.busy||!source?.available;showReview(state.review);const resultKey=JSON.stringify([state.kind,state.result]);if(!state.busy&&state.result&&(oldBusy||resultKey!==lastResult)){lastResult=resultKey;notice("Result: "+nice(state.result.status)+(state.result.reason?" · "+state.result.reason:"")+(state.result.blockers?.length?" · "+state.result.blockers.join("; "):""),["uncertain","review_required"].includes(state.result.status));if(state.kind==="settings")loadSettings();}}catch(e){notice(e.message+" · Reopen the private launcher URL if needed.",true);}finally{polling=false;}}
 document.querySelectorAll(".nav").forEach(n=>n.addEventListener("click",()=>setPage(n.dataset.page)));
-$("refresh").onclick=()=>act("refresh");$("start").onclick=()=>act("run");$("prepare").onclick=()=>act("run",{materials_only:true});$("stop").onclick=()=>act("stop");
+$("refresh").onclick=()=>act("refresh");$("start").onclick=()=>act("run");$("score-pending").onclick=()=>act("run",{scoring_only:true});$("prepare").onclick=()=>act("run",{materials_only:true});$("stop").onclick=()=>act("stop");
 $("search").oninput=renderJobs;$("filter").onchange=renderJobs;$("show-deferred").onchange=renderJobs;$("history-search").oninput=renderHistory;$("close-detail").onclick=()=>$("details").close();
 $("recover").onclick=()=>{if(confirm("Confirm no other application process is active. Recover interrupted attempts?"))act("recover",{confirmed:true});};
 $("save-settings").onclick=()=>{const inputs=[...$("settings-fields").querySelectorAll("input")];if(!inputs.length||inputs.some(i=>!i.value||!i.checkValidity())){notice("Enter valid limits.",true);return;}act("settings",{revision,values:Object.fromEntries(inputs.map(i=>[i.dataset.key,Number(i.value)]))});};

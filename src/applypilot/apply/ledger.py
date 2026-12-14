@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import secrets
 
 from applypilot.apply.safe_routes import application_keys
+from applypilot import duplicates
 
 BLOCKING = {"reserved", "submitting", "submitted", "uncertain", "manual_applied"}
 TRANSITIONS = {
@@ -35,7 +36,7 @@ def initialize(conn):
 
 
 def find_conflict(conn, job):
-    keys = application_keys(job)
+    keys = duplicates.keys(conn,job)
     if not keys:
         return "missing job identity"
     for key in sorted(keys):
@@ -44,7 +45,7 @@ def find_conflict(conn, job):
             return "existing application reservation or submission: " + row[0]
     for row in conn.execute("""SELECT url,application_url FROM jobs
         WHERE applied_at IS NOT NULL OR apply_status IN ('applied','in_progress','submitted','uncertain')"""):
-        if keys & application_keys(dict(row)):
+        if keys & duplicates.keys(conn,dict(row)):
             return "matching legacy application history"
     return None
 
@@ -73,7 +74,7 @@ def reserve(conn, job, bundle_id, route_key):
             (id,job_url,bundle_id,route_key,state,created_at,updated_at)
             VALUES(?,?,?,?, 'reserved',?,?)""", (aid,job["url"],bundle_id,route_key,stamp,stamp))
         conn.executemany("INSERT INTO jobgetter_application_identities VALUES(?,?)",
-                         [(key,aid) for key in sorted(application_keys(job))])
+                         [(key,aid) for key in sorted(duplicates.keys(conn,job))])
         conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at) VALUES(?,?,?)",
                      (aid,"reserved",stamp))
         conn.commit()

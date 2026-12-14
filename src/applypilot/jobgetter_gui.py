@@ -114,6 +114,8 @@ def create_app(token,port,controller=None):
     def run(body:dict):
         if body.get("materials_only") is True:
             ctl.run_daily(materials_only=True)
+        elif body.get("scoring_only") is True:
+            ctl.run_daily(scoring_only=True)
         else:
             ctl.run_daily()
         return {"status":"started"}
@@ -149,6 +151,33 @@ def create_app(token,port,controller=None):
             raise ValueError()
         ctl.respond(nonce,reply)
         return {"status":"recorded"}
+
+    @app.post("/api/rescore")
+    def rescore(body:dict):
+        from applypilot.scoring.review_requests import request
+        def action(conn):
+            request(conn,body["url"],body.get("posting_hash"))
+            return {"status":"reassessment_queued"}
+        return ctl.short_action("rescore",action) or {"status":"started"}
+
+    @app.post("/api/duplicate-search")
+    def duplicate_search(body:dict):
+        from applypilot.database import get_connection
+        from applypilot import duplicates
+        return {"jobs":duplicates.search(get_connection(),body["url"],body.get("term"))}
+
+    @app.post("/api/duplicate")
+    def duplicate(body:dict):
+        from applypilot import duplicates
+        if body.get("confirmed") is not True:
+            raise ValueError("Confirm the exact duplicate")
+        def action(conn):
+            if body.get("restore") is True:
+                duplicates.restore(conn,body["url"],body["target"])
+            else:
+                duplicates.mark(conn,body["url"],body["target"],body.get("posting_hash"),body.get("target_hash"))
+            return {"status":"duplicate_restored" if body.get("restore") else "duplicate_linked"}
+        return ctl.short_action("duplicate",action) or {"status":"started"}
 
     @app.post("/api/decision")
     def decision(body:dict):
@@ -377,11 +406,14 @@ def main():
     threading.Thread(target=open_when_ready,daemon=True).start()
     try:
         server.run(sockets=[sock])
+    except KeyboardInterrupt:
+        print("Shutdown requested. Stopping background work at a safe boundary.")
     finally:
         ctl.stop()
         if ctl.thread:
             ctl.thread.join()
         sock.close()
+        print("JobGetter3000 closed.")
 
 
 if __name__=="__main__":
