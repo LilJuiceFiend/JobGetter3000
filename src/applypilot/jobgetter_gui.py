@@ -154,7 +154,7 @@ def create_app(token,port,controller=None):
     def decision(body:dict):
         def action(conn):
             review.decide(conn,body["url"],body["decision"],body.get("until"),body.get("posting_hash"))
-            return {"status":"saved"}
+            return {"status":"saved","prepare_approved":body["decision"]=="approve" and bool(workflow.job_for(conn,body["url"]).get("full_description"))}
         return ctl.short_action("decision",action) or {"status":"started"}
 
     @app.post("/api/description")
@@ -178,8 +178,13 @@ def create_app(token,port,controller=None):
             if updated.rowcount!=1:
                 raise ValueError("Posting changed")
             conn.commit()
-            # Do not transfer an approval to changed content automatically.
-            return {"status":"description_saved","previous_approval_invalidated":was_approved}
+            # Only an explicit approval of the newly supplied text can
+            # create an approval for this new posting version.
+            approve=body.get("approve") is True
+            if approve:
+                current=workflow.job_for(conn,body["url"])
+                review.decide(conn,body["url"],"approve",expected_hash=posting_hash(current))
+            return {"status":"description_saved","previous_approval_invalidated":was_approved,"prepare_approved":approve}
         return ctl.short_action("description",action) or {"status":"started"}
 
     @app.post("/api/document-approval")
