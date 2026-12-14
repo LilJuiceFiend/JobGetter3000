@@ -12,7 +12,7 @@ from applypilot.jobgetter_triage import ACTIVE_SQL
 from applypilot.operations_budget import stamp
 
 
-def enrich(conn,limit,client=None,sleep=time.sleep):
+def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,progress=lambda:None):
     from applypilot.discovery.registry import initialize
     initialize(conn)
     from applypilot.config import load_search_config
@@ -29,6 +29,8 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
         blocked.update(("greenhouse","lever","lever_eu"))
     try:
         for row in rows:
+            if stop_requested():
+                break
             job=dict(row)
             route=route_for(job.get("application_url") or job["url"])
             original=route_for(job["url"])
@@ -63,7 +65,9 @@ def enrich(conn,limit,client=None,sleep=time.sleep):
             except Exception:
                 conn.rollback()
                 stats["errors"]+=1
-            sleep(1)
+            progress()
+            if not stop_requested():
+                sleep(1)
     finally:
         if own:
             client.close()

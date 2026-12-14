@@ -101,7 +101,7 @@ def score_job(resume_text: str, job: dict) -> dict:
         return {"score": 0, "keywords": "", "reasoning": f"LLM error: {e}"}
 
 
-def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
+def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:False, progress=lambda:None) -> dict:
     """Score unscored jobs that have full descriptions.
 
     Args:
@@ -141,7 +141,7 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
         jobs = [dict(zip(columns, row)) for row in jobs]
 
     if enabled():
-        return _run_batched(conn, resume_text, jobs)
+        return _run_batched(conn, resume_text, jobs, stop_requested, progress)
 
     log.info("Scoring %d jobs sequentially...", len(jobs))
     t0 = time.time()
@@ -194,7 +194,7 @@ def run_scoring(limit: int = 0, rescore: bool = False) -> dict:
     }
 
 
-def _run_batched(conn, resume_text, jobs):
+def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=lambda:None):
     from applypilot.jobgetter_router import approved_summary, make_router
     from applypilot.scoring.batch import score_batches
 
@@ -202,10 +202,11 @@ def _run_batched(conn, resume_text, jobs):
     policy = load_policy()
     summary = approved_summary()
     router = make_router()
+    router.stop_requested=stop_requested
     t0 = time.time()
     scored = errors = 0
     try:
-        for batch, results in score_batches(router, resume_text, summary, jobs, policy):
+        for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested):
             now = datetime.now(timezone.utc).isoformat()
             for job, result in zip(batch, results, strict=True):
                 if result is None:
@@ -218,7 +219,8 @@ def _run_batched(conn, resume_text, jobs):
                 )
                 scored += 1
             conn.commit()
-            log.info("Score progress: %d scored, %d deferred of %d", scored, errors, len(jobs))
+            log.info("Score progress: %d scored, %d deferred of %d (%.1fs elapsed)", scored, errors, len(jobs), time.time()-t0)
+            progress()
     finally:
         router.close()
     elapsed = time.time() - t0

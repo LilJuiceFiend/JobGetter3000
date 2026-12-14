@@ -16,13 +16,20 @@ def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_review_decisions (
         job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, decision TEXT NOT NULL,
         until_day TEXT, changed_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_document_approvals (
+        job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, bundle_id TEXT NOT NULL,
+        approved_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256,bundle_id))""")
     conn.commit()
 
 
-def decide(conn,url,decision,until=None):
+def decide(conn,url,decision,until=None,expected_hash=None):
     initialize(conn)
     job=workflow.job_for(conn,url)
-    if decision not in ("dismiss","defer","restore"):
+    if expected_hash is not None and posting_hash(job)!=expected_hash:
+        raise ValueError("Posting changed; review again")
+    if decision=="approve" and expected_hash!=posting_hash(job):
+        raise ValueError("Approval requires the current posting hash")
+    if decision not in ("dismiss","defer","restore","approve"):
         raise ValueError("Invalid review decision")
     if decision=="defer" and (not until or date.fromisoformat(until)<=date.fromisoformat(day())):
         raise ValueError("Choose a future local calendar date")
@@ -36,6 +43,32 @@ def decide(conn,url,decision,until=None):
     conn.commit()
 
 
+def approved(conn,job):
+    row=conn.execute("SELECT decision FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
+                     (job["url"],posting_hash(job))).fetchone()
+    return bool(row and row[0]=="approve")
+
+
+def approve_documents(conn,url,expected_hash,bundle_id,material_root=None):
+    workflow.setup(conn)
+    initialize(conn)
+    job=workflow.job_for(conn,url)
+    if posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
+        raise ValueError("Job approval changed")
+    bundle=latest_valid(conn,material_root or root_path(),job)
+    if not bundle or bundle["bundle_id"]!=bundle_id:
+        raise ValueError("Documents changed")
+    conn.execute("INSERT OR IGNORE INTO jobgetter_document_approvals VALUES(?,?,?,?)",
+                 (url,expected_hash,bundle_id,stamp()))
+    conn.commit()
+
+
+def documents_approved(conn,job,bundle):
+    return bool(conn.execute("""SELECT 1 FROM jobgetter_document_approvals
+        WHERE job_url=? AND posting_sha256=? AND bundle_id=?""",
+        (job["url"],posting_hash(job),bundle["bundle_id"])).fetchone())
+
+
 def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     workflow.setup(conn)
     initialize(conn)
@@ -47,10 +80,10 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         answers=None
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
-            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0}
+            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
     model=preferences.load(conn)
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
-    ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score)]
+    ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
     ranked.sort(key=lambda pair: -pair[1]["priority"])
     for job,preference in ranked:
         counts["eligible"]+=1
@@ -71,8 +104,14 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         except Exception:
             pass
         route=route_for(job.get("application_url") or job["url"])
-        if not bundle:
-            state,reason="materials_needed","Prepare or approve source materials"
+        if not bundle and not approved(conn,job):
+            state,reason="match_review","Review this match and approve it before preparing documents."
+        elif not bundle:
+            state,reason="materials_needed","Approved for preparation. If needed, approve your original resume in Settings, then prepare approved jobs."
+        elif approved(conn,job) and not documents_approved(conn,job,bundle):
+            state,reason="documents_review","Review the exact prepared documents before approving them."
+        elif approved(conn,job):
+            state,reason="ready_to_apply","Open posting, use your approved documents, and mark applied after submission."
         elif not route:
             state,reason="manual","Unsupported direct application route"
         elif not answers:
@@ -92,12 +131,21 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
-                           "posting_hash":posting_hash(job),"preference":preference,"direct_route":bool(route)})
+                           "posting_hash":posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
-    missing_count=conn.execute("SELECT COUNT(*) FROM jobs WHERE "+incomplete_where).fetchone()[0]
-    incomplete=[dict(row) for row in conn.execute("SELECT url,application_url,title,site,location,description FROM jobs WHERE "+
-                 incomplete_where+" ORDER BY discovered_at DESC,url LIMIT ?",(min(20,limit),))]
+    incomplete=[]
+    missing_count=0
+    for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
+        job=dict(row)
+        decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
+                              (job["url"],posting_hash(job))).fetchone()
+        if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
+            continue
+        missing_count+=1
+        if len(incomplete)<min(20,limit):
+            incomplete.append({**{k:job.get(k) for k in ("url","application_url","title","site","location","description")},
+                               "posting_hash":posting_hash(job),"approved":approved(conn,job)})
     return {"counts":counts,"jobs":result,"shown":len(result),
             "incomplete_count":missing_count,"incomplete_sample":incomplete,
             "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}

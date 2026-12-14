@@ -68,20 +68,30 @@ def score_batch(router, resume, summary, jobs, policy=None):
     return results
 
 
-def score_batches(router, resume, summary, jobs, policy=None):
+def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lambda:False):
     """Yield (jobs, results), split a failed batch once into singles.
     A failed singleton is explicitly unscored and never silently assigned zero.
     """
     for start in range(0, len(jobs), BATCH_SIZE):
+        if stop_requested():
+            return
         batch = jobs[start:start + BATCH_SIZE]
+        log.info("Evaluating jobs %d-%d of %d: %s", start+1, start+len(batch), len(jobs),
+                 "; ".join(str(j.get("title") or "Untitled")[:80] for j in batch))
         try:
             yield batch, score_batch(router, resume, summary, batch, policy)
         except Exception as exc:
+            if stop_requested():
+                yield batch, [None]*len(batch)
+                return
             log.warning("Batch failed (%s); retrying individual jobs", type(exc).__name__)
             if len(batch) == 1:
                 yield batch, [None]
                 continue
             for job in batch:
+                if stop_requested():
+                    return
+                log.info("Retrying job: %s", str(job.get("title") or "Untitled")[:120])
                 try:
                     yield [job], score_batch(router, resume, summary, [job], policy)
                 except Exception as single_exc:

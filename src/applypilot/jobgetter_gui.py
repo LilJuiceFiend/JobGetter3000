@@ -112,7 +112,10 @@ def create_app(token,port,controller=None):
 
     @app.post("/api/run")
     def run(body:dict):
-        ctl.run_daily()
+        if body.get("materials_only") is True:
+            ctl.run_daily(materials_only=True)
+        else:
+            ctl.run_daily()
         return {"status":"started"}
 
     @app.post("/api/stop")
@@ -150,10 +153,48 @@ def create_app(token,port,controller=None):
     @app.post("/api/decision")
     def decision(body:dict):
         def action(conn):
-            review.decide(conn,body["url"],body["decision"],body.get("until"))
-            return {"status":"saved"}
-        ctl.short_action("decision",action)
-        return {"status":"started"}
+            review.decide(conn,body["url"],body["decision"],body.get("until"),body.get("posting_hash"))
+            return {"status":"saved","prepare_approved":body["decision"]=="approve" and bool(workflow.job_for(conn,body["url"]).get("full_description"))}
+        return ctl.short_action("decision",action) or {"status":"started"}
+
+    @app.post("/api/description")
+    def description(body:dict):
+        text=body.get("description")
+        if not isinstance(text,str) or not 80<=len(text.strip())<=60000:
+            raise ValueError("Provide a useful full posting description")
+        def action(conn):
+            from applypilot.materials import posting_hash
+            workflow.setup(conn)
+            review.initialize(conn)
+            job=workflow.job_for(conn,body["url"])
+            if job.get("full_description") or posting_hash(job)!=body.get("posting_hash"):
+                raise ValueError("Posting changed or already has a description")
+            if ledger.find_conflict(conn,job):
+                raise ValueError("Posting is protected")
+            was_approved=review.approved(conn,job)
+            updated=conn.execute("""UPDATE jobs SET full_description=?, fit_score=NULL, score_reasoning=NULL,
+                scored_at=NULL WHERE url=? AND COALESCE(full_description,'')='' AND applied_at IS NULL
+                AND COALESCE(apply_status,'') NOT IN ('applied','in_progress')""",(text.strip(),job["url"]))
+            if updated.rowcount!=1:
+                raise ValueError("Posting changed")
+            conn.commit()
+            # Only an explicit approval of the newly supplied text can
+            # create an approval for this new posting version.
+            approve=body.get("approve") is True
+            if approve:
+                current=workflow.job_for(conn,body["url"])
+                review.decide(conn,body["url"],"approve",expected_hash=posting_hash(current))
+            return {"status":"description_saved","previous_approval_invalidated":was_approved,"prepare_approved":approve}
+        return ctl.short_action("description",action) or {"status":"started"}
+
+    @app.post("/api/document-approval")
+    def document_approval(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError("Review documents first")
+        def action(conn):
+            review.approve_documents(conn,body["url"],body.get("posting_hash"),body.get("bundle_id"))
+            return {"status":"documents_approved"}
+        return ctl.short_action("document_approval",action) or {"status":"started"}
 
     @app.post("/api/match-feedback")
     def match_feedback(body:dict):
@@ -164,8 +205,7 @@ def create_app(token,port,controller=None):
             job=workflow.job_for(conn,url)
             preferences.record(conn,job,body.get("rating"),body.get("note",""),body.get("posting_hash"))
             return {"status":"feedback_saved"}
-        ctl.short_action("match_feedback",action)
-        return {"status":"started"}
+        return ctl.short_action("match_feedback",action) or {"status":"started"}
 
     @app.post("/api/manual")
     def manual(body:dict):
@@ -175,8 +215,7 @@ def create_app(token,port,controller=None):
             workflow.setup(conn)
             job=workflow.job_for(conn,body["url"])
             return {"status":"manual_applied","attempt_id":ledger.manual_applied(conn,job)}
-        ctl.short_action("manual",action)
-        return {"status":"started"}
+        return ctl.short_action("manual",action) or {"status":"started"}
 
     @app.post("/api/reconcile")
     def reconcile(body:dict):

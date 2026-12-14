@@ -255,25 +255,26 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 cards=page.locator("#jobs article.job")
                 cards.first.get_by_role("heading",name="DevOps Engineer").wait_for()
                 target=cards.filter(has_text="C# API Developer")
-                target.get_by_role("button",name="Rate match").click()
+                target.get_by_role("button",name="Match feedback").click()
                 page.locator("#feedback-rating").select_option("excellent")
                 page.locator("#feedback-note").fill("Preferred backend work")
                 page.get_by_role("button",name="Save feedback").click()
                 cards.first.get_by_role("heading",name="C# API Developer").wait_for(timeout=15000)
-                target.get_by_role("button",name="Details").click()
+                target.get_by_role("button",name="View job & documents").click()
                 page.locator("#details").wait_for()
                 with page.expect_download() as info:
                     page.get_by_role("button",name="Download resume.pdf").click()
                 download=info.value
-                assert download.suggested_filename=="resume.pdf"
+                assert download.suggested_filename.startswith("C-API-Developer-")
+                assert download.suggested_filename.endswith("-resume.pdf")
                 assert Path(download.path()).read_bytes()==pdf.read_bytes()
                 page.locator("#close-detail").click()
-                page.locator("#incomplete").get_by_role("button",name="Details").click()
+                page.locator("#incomplete").get_by_role("button",name="View job & documents").click()
                 page.locator("#detail-content").get_by_text("Only a source excerpt",exact=False).wait_for()
                 page.locator("#close-detail").click()
                 # This is a synthetic user attestation only, not a browser submission.
                 page.once("dialog",lambda dialog:dialog.accept())
-                target.get_by_role("button",name="Record manual").click()
+                target.get_by_role("button",name="Mark as applied").click()
                 target.wait_for(state="detached",timeout=15000)
                 page.get_by_role("button",name="Applications",exact=True).click()
                 page.locator("#history-list").get_by_text("C# API Developer").wait_for()
@@ -297,3 +298,55 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
     assert tuple(row)==(8,"user_attestation")
     assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_attempts").fetchone()[0]==1
     database.close_connection()
+
+
+def test_daily_scoring_progress_is_forwarded_without_arbitrary_logs(monkeypatch):
+    import logging
+    from applypilot import gui_controller
+    ctl=Controller()
+    monkeypatch.setattr(ctl,"refresh",lambda:None)
+    def run(**kwargs):
+        logger=logging.getLogger("applypilot.scoring.batch")
+        logger.info("Evaluating jobs 1-5 of 20: Example")
+        logger.warning("Unrelated sensitive diagnostic")
+        logging.getLogger("applypilot.jobgetter_router").info("Local model request: jobgetter")
+        return {"state":"complete","run_id":"test"},None
+    monkeypatch.setattr(gui_controller.operations,"run",run)
+    ctl.run_daily()
+    ctl.thread.join(5)
+    assert not ctl.thread.is_alive()
+    messages="\n".join(ctl.status()["messages"])
+    assert "Evaluating jobs 1-5 of 20: Example" in messages
+    assert "Local model request: jobgetter" in messages
+    assert "Unrelated sensitive diagnostic" not in messages
+
+
+def test_local_review_commit_while_daily_worker_is_busy(tmp_path,monkeypatch):
+    from applypilot import database,gui_controller,operations_review
+    from applypilot.materials import posting_hash
+    from test_jobgetter_pass4 import insert,POST,URL
+    monkeypatch.setattr(database,"DB_PATH",tmp_path/"jobs.db")
+    conn=database.init_db()
+    insert(conn)
+    job=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+    database.close_connection()
+    ctl=Controller()
+    monkeypatch.setattr(ctl,"refresh_checkpoint",lambda:None)
+    gate=threading.Event()
+    ctl.start("daily",lambda:gate.wait(5),refresh=False)
+    try:
+        ctl.short_action("decision",lambda db:operations_review.decide(db,URL,"approve",expected_hash=posting_hash(job)))
+        assert ctl.status()["busy"]
+        conn=database.get_connection()
+        assert operations_review.approved(conn,job)
+        database.close_connection()
+        ctl.short_action("decision",lambda db:operations_review.decide(db,URL,"dismiss",expected_hash=posting_hash(job)))
+        conn=database.get_connection()
+        assert not operations_review.approved(conn,job)
+        database.close_connection()
+        with pytest.raises(BusyError):
+            ctl.short_action("source",lambda _:None)
+    finally:
+        gate.set()
+        ctl.thread.join(5)
+    assert not ctl.thread.is_alive()

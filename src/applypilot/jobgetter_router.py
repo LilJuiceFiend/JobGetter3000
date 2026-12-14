@@ -119,6 +119,7 @@ class Router:
     def __init__(self, quota, transport=None, sleep=time.sleep):
         self.quota = quota
         self.sleep = sleep
+        self.stop_requested = lambda:False
         self.http = httpx.Client(timeout=60, transport=transport, trust_env=False)
         self.attempts = []
 
@@ -141,6 +142,8 @@ class Router:
 
     def complete(self, task, local_messages, cloud_messages, validate, max_tokens=2048):
         """Validate every response before accepting it. Never send local_messages to cloud."""
+        if self.stop_requested():
+            raise InterruptedError("Stop requested")
         if task not in ROUTES:
             raise ValueError("Unsupported routing task")
         key = cloud_key()
@@ -153,6 +156,8 @@ class Router:
             while remaining:
                 waits = []
                 for model in remaining[:]:
+                    if self.stop_requested():
+                        raise InterruptedError("Stop requested")
                     ok, wait = self.quota.reserve(model, tokens)
                     if not ok:
                         if wait is None:
@@ -162,6 +167,7 @@ class Router:
                         continue
                     remaining.remove(model)
                     try:
+                        log.info("Scoring/provider request: %s", model)
                         return validate(self._request(GOOGLE, model, key, cloud_messages, max_tokens)), model
                     except httpx.HTTPStatusError as exc:
                         status = exc.response.status_code
@@ -171,6 +177,8 @@ class Router:
                             except ValueError:
                                 delay = 60
                             self.quota.defer(model, delay)
+                        elif 500 <= status <= 599:
+                            self.quota.defer(model, 120)
                         log.warning("Cloud model %s unavailable (HTTP %s)", model, status)
                         if status in (401, 403):
                             remaining.clear()
@@ -182,11 +190,16 @@ class Router:
                 delay = min(waits)
                 if time.monotonic() + delay > deadline:
                     break
+                if self.stop_requested():
+                    raise InterruptedError("Stop requested")
                 self.sleep(delay)
+        if self.stop_requested():
+            raise InterruptedError("Stop requested")
         url, model, local_key = local_settings()
         messages = [dict(m) for m in local_messages]
         if messages and messages[-1]["role"] == "user":
             messages[-1]["content"] = "/no_think\n" + messages[-1]["content"]
+        log.info("Local model request: %s", model)
         return validate(self._request(url, model, local_key, messages, max_tokens)), model
 
 

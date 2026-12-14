@@ -141,3 +141,17 @@ def test_local_fallback_uses_full_resume_even_when_cloud_summary_approved(tmp_pa
         assert calls==["generativelanguage.googleapis.com","127.0.0.1"]
     finally:
         router.close()
+
+
+def test_stop_between_score_batches(monkeypatch):
+    from applypilot.scoring import batch
+    calls=[]
+    jobs=[{"title":str(i)} for i in range(11)]
+    def fake(router,resume,summary,group,policy):
+        calls.append(len(group))
+        return [{} for _ in group]
+    monkeypatch.setattr(batch,"score_batch",fake)
+    results=batch.score_batches(None,"","",jobs,stop_requested=lambda:bool(calls))
+    assert len(next(results)[0])==5
+    assert list(results)==[]
+    assert calls==[5]

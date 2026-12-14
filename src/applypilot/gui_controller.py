@@ -1,5 +1,6 @@
 """Local GUI task controller. One operation at a time; no unattended submission."""
 from __future__ import annotations
+import logging
 import threading
 import secrets
 import time
@@ -28,6 +29,7 @@ class Controller:
         self.answer_event = threading.Event()
         self.cached = None
         self.thread = None
+        self.pending_prepare = False
 
     def status(self):
         with self.lock:
@@ -41,6 +43,12 @@ class Controller:
 
     def refresh(self):
         with budget.process_lock(operations.operation_root()/"operation.lock"):
+            self.refresh_checkpoint()
+
+    def refresh_checkpoint(self):
+        # Daily worker owns the process lock. Refresh only after committed
+        # stages/batches; short review actions use their own SQLite connection.
+        with self.lock:
             conn=init_db()
             budget.initialize(conn)
             cfg=load_search_config()
@@ -61,6 +69,12 @@ class Controller:
                 self.cached={"report":report,"history":history,"legacy":legacy,"decisions":decisions,"runs":runs,
                              "settings":budget.settings(cfg)}
 
+    def safe_checkpoint(self):
+        try:
+            self.refresh_checkpoint()
+        except Exception as exc:
+            self.note("Live refresh failed: "+type(exc).__name__)
+
     def start(self, kind, work, refresh=True):
         with self.lock:
             if self.busy:
@@ -72,6 +86,7 @@ class Controller:
             self.review=None
             self.reply=None
             self.cancel.clear()
+            self.pending_prepare=False
             self.answer_event.clear()
             def execute():
                 try:
@@ -93,14 +108,43 @@ class Controller:
                             self.note("Dashboard refresh failed: "+type(exc).__name__)
                     close_connection()
                     with self.lock:
+                        prepare=(self.pending_prepare or (isinstance(self.result,dict) and self.result.get("prepare_approved") is True))
                         self.busy=False
+                        if prepare and not self.cancel.is_set() and self.kind in ("daily","decision","description"):
+                            self.run_daily(materials_only=True)
             self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
             self.thread.start()
 
-    def run_daily(self):
+    def run_daily(self,materials_only=False):
         def work():
-            report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set)
-            return {"status":report["state"],"run_id":report["run_id"]}
+            # Forward only selected scoring messages from this worker. Never
+            # capture HTTP bodies, credentials, prompts or arbitrary loggers.
+            owner=threading.get_ident()
+            prefixes=("Evaluating jobs ","Retrying job: ","Score progress:",
+                      "Scoring/provider request: ","Local model request: ",
+                      "Cloud model ","Batch failed (","Single score failed (")
+            controller=self
+            class ProgressHandler(logging.Handler):
+                def emit(self, record):
+                    if record.thread==owner:
+                        message=record.getMessage()
+                        if message.startswith(prefixes):
+                            controller.note(time.strftime("%H:%M:%S")+"  "+message)
+            handler=ProgressHandler()
+            loggers=[logging.getLogger(name) for name in (
+                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router")]
+            levels=[logger.level for logger in loggers]
+            try:
+                for logger in loggers:
+                    logger.addHandler(handler)
+                    logger.setLevel(logging.INFO)
+                report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set,
+                                        progress=self.safe_checkpoint,materials_only=materials_only)
+                return {"status":report["state"],"run_id":report["run_id"]}
+            finally:
+                for logger,level in zip(loggers,levels):
+                    logger.removeHandler(handler)
+                    logger.setLevel(level)
         self.start("daily",work)
 
     def application(self,url,submit):
@@ -154,6 +198,26 @@ class Controller:
                     self.answer_event.set()
 
     def short_action(self,kind,action):
+        # Only local review writes are allowed alongside the daily worker.
+        # No other operation (particularly submission or source mutation) can
+        # bypass the process lock. Commit each decision before acknowledging.
+        with self.lock:
+            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval"):
+                conn=init_db()
+                try:
+                    result=action(conn)
+                    if isinstance(result,dict) and result.get("prepare_approved") is True:
+                        self.pending_prepare=True
+                    try:
+                        self.refresh_checkpoint()
+                    except Exception as exc:
+                        self.note("Decision saved; dashboard refresh failed: "+type(exc).__name__)
+                    return result
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    close_connection()
         def work():
             with budget.process_lock(operations.operation_root()/"operation.lock"):
                 return action(init_db())
