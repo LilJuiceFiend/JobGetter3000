@@ -72,7 +72,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             pass
         route=route_for(job.get("application_url") or job["url"])
         if not bundle:
-            state,reason="materials_needed","Prepare or approve source materials"
+            state,reason="materials_needed","Application documents not prepared. Approve your original resume in Settings, then run preparation."
         elif not route:
             state,reason="manual","Unsupported direct application route"
         elif not answers:
