@@ -9,7 +9,7 @@ from applypilot.apply.safe_routes import https_parts,route_for
 from applypilot.materials import eligible_jobs,latest_valid,posting_hash,root_path
 from applypilot.materials_claims import atomic_write
 from applypilot.operations_budget import stamp,day
-from applypilot import preferences
+from applypilot import preferences, duplicates
 
 
 def initialize(conn):
@@ -19,6 +19,7 @@ def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_document_approvals (
         job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, bundle_id TEXT NOT NULL,
         approved_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256,bundle_id))""")
+    duplicates.initialize(conn)
     conn.commit()
 
 
@@ -146,7 +147,10 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         if len(incomplete)<min(20,limit):
             incomplete.append({**{k:job.get(k) for k in ("url","application_url","title","site","location","description")},
                                "posting_hash":posting_hash(job),"approved":approved(conn,job)})
-    return {"counts":counts,"jobs":result,"shown":len(result),
+    manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
+        FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
+        LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
+    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,
             "incomplete_count":missing_count,"incomplete_sample":incomplete,
             "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
