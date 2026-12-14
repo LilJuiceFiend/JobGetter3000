@@ -419,7 +419,7 @@ def create_app(token,port,controller=None):
         for path in bundle["paths"].values():
             if path.resolve(strict=True).parent!=expected:
                 raise ValueError("Unexpected material path")
-        if os.name=="nt":
+        if hasattr(os,"startfile"):
             os.startfile(str(expected))
             return {"status":"opened","path":str(expected)}
         return {"status":"path_only","path":str(expected)}
