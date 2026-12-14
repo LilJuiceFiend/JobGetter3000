@@ -16,6 +16,9 @@ def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_review_decisions (
         job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, decision TEXT NOT NULL,
         until_day TEXT, changed_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_document_approvals (
+        job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, bundle_id TEXT NOT NULL,
+        approved_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256,bundle_id))""")
     conn.commit()
 
 
@@ -46,6 +49,26 @@ def approved(conn,job):
     return bool(row and row[0]=="approve")
 
 
+def approve_documents(conn,url,expected_hash,bundle_id,material_root=None):
+    workflow.setup(conn)
+    initialize(conn)
+    job=workflow.job_for(conn,url)
+    if posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
+        raise ValueError("Job approval changed")
+    bundle=latest_valid(conn,material_root or root_path(),job)
+    if not bundle or bundle["bundle_id"]!=bundle_id:
+        raise ValueError("Documents changed")
+    conn.execute("INSERT OR IGNORE INTO jobgetter_document_approvals VALUES(?,?,?,?)",
+                 (url,expected_hash,bundle_id,stamp()))
+    conn.commit()
+
+
+def documents_approved(conn,job,bundle):
+    return bool(conn.execute("""SELECT 1 FROM jobgetter_document_approvals
+        WHERE job_url=? AND posting_sha256=? AND bundle_id=?""",
+        (job["url"],posting_hash(job),bundle["bundle_id"])).fetchone())
+
+
 def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     workflow.setup(conn)
     initialize(conn)
@@ -57,7 +80,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         answers=None
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
-            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0}
+            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
     model=preferences.load(conn)
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
     ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
@@ -85,6 +108,10 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             state,reason="match_review","Review this match and approve it before preparing documents."
         elif not bundle:
             state,reason="materials_needed","Approved for preparation. If needed, approve your original resume in Settings, then prepare approved jobs."
+        elif approved(conn,job) and not documents_approved(conn,job,bundle):
+            state,reason="documents_review","Review the exact prepared documents before approving them."
+        elif approved(conn,job):
+            state,reason="ready_to_apply","Open posting, use your approved documents, and mark applied after submission."
         elif not route:
             state,reason="manual","Unsupported direct application route"
         elif not answers:
