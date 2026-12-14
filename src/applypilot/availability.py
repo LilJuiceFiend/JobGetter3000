@@ -1,7 +1,6 @@
 """Candidate-confirmed vacancy closures, independent of fit decisions."""
 from datetime import datetime,timezone
 from applypilot.duplicates import group_urls
-from applypilot.materials_claims import canonical,sha
 
 def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_closed_postings (
@@ -37,6 +36,10 @@ def set_closed(conn,url,expected,restore=False):
         raise
 
 def records(conn):
-    return [dict(row) for row in conn.execute("""SELECT c.job_url,c.closed_at,j.title,j.site,j.fit_score
-        FROM jobgetter_closed_postings c JOIN jobs j ON j.url=c.job_url
-        ORDER BY c.closed_at DESC LIMIT 500""")]
+    from applypilot.materials import posting_hash
+    result=[]
+    for row in conn.execute("""SELECT j.*,c.closed_at FROM jobgetter_closed_postings c JOIN jobs j ON j.url=c.job_url
+        ORDER BY c.closed_at DESC LIMIT 500"""):
+        job=dict(row)
+        result.append({"job_url":job["url"],"closed_at":job["closed_at"],"title":job["title"],"site":job["site"],"fit_score":job["fit_score"],"posting_hash":posting_hash(job)})
+    return result
