@@ -68,6 +68,12 @@ class Controller:
                 self.cached={"report":report,"history":history,"legacy":legacy,"decisions":decisions,"runs":runs,
                              "settings":budget.settings(cfg)}
 
+    def safe_checkpoint(self):
+        try:
+            self.refresh_checkpoint()
+        except Exception as exc:
+            self.note("Live refresh failed: "+type(exc).__name__)
+
     def start(self, kind, work, refresh=True):
         with self.lock:
             if self.busy:
@@ -128,7 +134,7 @@ class Controller:
                     logger.addHandler(handler)
                     logger.setLevel(logging.INFO)
                 report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set,
-                                        progress=self.refresh_checkpoint,materials_only=materials_only)
+                                        progress=self.safe_checkpoint,materials_only=materials_only)
                 return {"status":report["state"],"run_id":report["run_id"]}
             finally:
                 for logger,level in zip(loggers,levels):
@@ -191,11 +197,14 @@ class Controller:
         # No other operation (particularly submission or source mutation) can
         # bypass the process lock. Commit each decision before acknowledging.
         with self.lock:
-            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description"):
+            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval"):
                 conn=init_db()
                 try:
                     result=action(conn)
-                    self.refresh_checkpoint()
+                    try:
+                        self.refresh_checkpoint()
+                    except Exception as exc:
+                        self.note("Decision saved; dashboard refresh failed: "+type(exc).__name__)
                     return result
                 except Exception:
                     conn.rollback()
