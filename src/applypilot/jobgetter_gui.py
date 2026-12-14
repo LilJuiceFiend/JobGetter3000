@@ -164,6 +164,8 @@ def create_app(token,port,controller=None):
             raise ValueError("Provide a useful full posting description")
         def action(conn):
             from applypilot.materials import posting_hash
+            workflow.setup(conn)
+            review.initialize(conn)
             job=workflow.job_for(conn,body["url"])
             if job.get("full_description") or posting_hash(job)!=body.get("posting_hash"):
                 raise ValueError("Posting changed or already has a description")
@@ -179,6 +181,15 @@ def create_app(token,port,controller=None):
             # Do not transfer an approval to changed content automatically.
             return {"status":"description_saved","previous_approval_invalidated":was_approved}
         return ctl.short_action("description",action) or {"status":"started"}
+
+    @app.post("/api/document-approval")
+    def document_approval(body:dict):
+        if body.get("confirmed") is not True:
+            raise ValueError("Review documents first")
+        def action(conn):
+            review.approve_documents(conn,body["url"],body.get("posting_hash"),body.get("bundle_id"))
+            return {"status":"documents_approved"}
+        return ctl.short_action("document_approval",action) or {"status":"started"}
 
     @app.post("/api/match-feedback")
     def match_feedback(body:dict):
