@@ -21,7 +21,7 @@ from applypilot.jobgetter_policy import identity_keys, load_policy
 log = logging.getLogger(__name__)
 
 
-def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
+def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requested=lambda:False,progress=lambda:None):
     opts = cfg.get("jobgetter", {})
     registry.seed(conn, cfg)
     from applypilot.discovery.expansion import authorized
@@ -55,7 +55,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
             tasks.append((False, employers[i]))
     try:
         for is_board, source in tasks:
-            if clock() - started >= max_seconds:
+            if stop_requested() or clock() - started >= max_seconds:
                 report["skipped"] += len(tasks) - report["attempted"] - report["skipped"]
                 break
             provider, token = source["provider"], source["token"]
@@ -125,7 +125,9 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
             report["sources"].append({"provider": provider, "token": token,
                                       "status": status, **stats})
             log.info("Discovery %s:%s %s (new=%d)", provider, token, status, stats["new"])
-            sleep(1.1)
+            progress()
+            if not stop_requested():
+                sleep(1.1)
     finally:
         if own:
             client.close()

@@ -30,12 +30,14 @@ class Controller:
         self.cached = None
         self.thread = None
         self.pending_prepare = False
+        self.wake = threading.Event()
+        self.continuous = None
 
     def status(self):
         with self.lock:
             return deepcopy({"busy":self.busy,"kind":self.kind,"messages":self.messages,
                 "result":self.result,"review":self.review,"snapshot":self.cached,
-                "stop_requested":self.cancel.is_set()})
+                "stop_requested":self.cancel.is_set(),"continuous":self.continuous})
 
     def note(self, message):
         with self.lock:
@@ -86,6 +88,8 @@ class Controller:
             self.review=None
             self.reply=None
             self.cancel.clear()
+            self.wake.clear()
+            self.continuous=None
             self.pending_prepare=False
             self.answer_event.clear()
             def execute():
@@ -115,14 +119,14 @@ class Controller:
             self.thread=threading.Thread(target=execute,name="jobgetter-gui-worker",daemon=False)
             self.thread.start()
 
-    def run_daily(self,materials_only=False,scoring_only=False,discovery_only=False):
+    def run_daily(self,materials_only=False,scoring_only=False,discovery_only=False,continuous=False):
         def work():
             # Forward only selected scoring messages from this worker. Never
             # capture HTTP bodies, credentials, prompts or arbitrary loggers.
             owner=threading.get_ident()
             prefixes=("Evaluating jobs ","Retrying job: ","Score progress:",
                       "Scoring/provider request: ","Local model request: ",
-                      "Cloud model ","Batch failed (","Single score failed (","Preparing tailored documents: ","Tailoring fell back (")
+                      "Cloud model ","Batch failed (","Single score failed (","Preparing tailored documents: ","Tailoring fell back (","Discovery ")
             controller=self
             class ProgressHandler(logging.Handler):
                 def emit(self, record):
@@ -132,12 +136,22 @@ class Controller:
                             controller.note(time.strftime("%H:%M:%S")+"  "+message)
             handler=ProgressHandler()
             loggers=[logging.getLogger(name) for name in (
-                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router","applypilot.materials")]
+                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router","applypilot.materials","applypilot.discovery.scheduler")]
             levels=[logger.level for logger in loggers]
             try:
                 for logger in loggers:
                     logger.addHandler(handler)
                     logger.setLevel(logging.INFO)
+                if continuous:
+                    from applypilot.continuous import run
+                    def wait(seconds):
+                        signaled=self.wake.wait(seconds)
+                        self.wake.clear()
+                        return signaled
+                    def update(status):
+                        with self.lock:
+                            self.continuous=status
+                    return run(self.cancel.is_set,wait,self.note,self.safe_checkpoint,update)
                 report,_=operations.run(notify=self.note, stop_requested=self.cancel.is_set,
                                         progress=self.safe_checkpoint,materials_only=materials_only,scoring_only=scoring_only,discovery_only=discovery_only)
                 return {"status":report["state"],"run_id":report["run_id"]}
@@ -145,7 +159,7 @@ class Controller:
                 for logger,level in zip(loggers,levels):
                     logger.removeHandler(handler)
                     logger.setLevel(level)
-        self.start("daily",work)
+        self.start("continuous" if continuous else "daily",work)
 
     def application(self,url,submit):
         def work():
@@ -190,6 +204,7 @@ class Controller:
         with self.lock:
             if self.busy:
                 self.cancel.set()
+                self.wake.set()
                 # A submission already confirmed cannot be recalled. The ledger
                 # retains the result/uncertain hold.
                 if self.review:
@@ -202,12 +217,14 @@ class Controller:
         # No other operation (particularly submission or source mutation) can
         # bypass the process lock. Commit each decision before acknowledging.
         with self.lock:
-            if self.busy and self.kind=="daily" and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore","availability"):
+            if self.busy and self.kind in ("daily","continuous") and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore","availability","import_posting"):
                 conn=init_db()
                 try:
                     result=action(conn)
                     if isinstance(result,dict) and result.get("prepare_approved") is True:
                         self.pending_prepare=True
+                    if self.kind=="continuous":
+                        self.wake.set()
                     try:
                         self.refresh_checkpoint()
                     except Exception as exc:

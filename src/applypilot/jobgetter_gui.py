@@ -112,7 +112,11 @@ def create_app(token,port,controller=None):
 
     @app.post("/api/run")
     def run(body:dict):
-        if body.get("materials_only") is True:
+        if body.get("continuous") is True:
+            if any(body.get(k) is True for k in ("materials_only","scoring_only","discovery_only")):
+                raise ValueError("Choose one run mode")
+            ctl.run_daily(continuous=True)
+        elif body.get("materials_only") is True:
             ctl.run_daily(materials_only=True)
         elif body.get("scoring_only") is True:
             ctl.run_daily(scoring_only=True)

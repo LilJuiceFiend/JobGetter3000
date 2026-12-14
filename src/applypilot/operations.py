@@ -23,7 +23,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
     from applypilot.operations_enrichment import enrich
     from applypilot.scoring.scorer import run_scoring
     def discovery(n):
-        r=discover(cfg,conn)
+        r=discover(cfg,conn,stop_requested=stop_requested,progress=progress)
         return {"actual":int(bool(r["attempted"])),"errors":r["errors"],
                 "attempted":r["attempted"],"succeeded":r["succeeded"],"new":r["new"],"filtered":r["filtered"],
                 "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"]}
@@ -70,18 +70,26 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
     stats=get_stats(conn)
     return {"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
             "stages":stages,"budgets":budget.usage(conn,cfg,date),
-            "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","applied","material_records","legacy_tailored")},
+            "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","score_ready","needs_description","excluded_unscored","applied","material_records","legacy_tailored")},
             "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
             "applications":ledger.report(conn),"discovery":coverage,
             "application_execution":"never performed by daily runner"}
 
 
-def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False):
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False,stage_order=None,stage_caps=None):
     from applypilot.jobgetter_router import enabled
     if not enabled():
         raise ValueError("Set JOBGETTER_ROUTING=1")
     cfg=cfg if cfg is not None else load_search_config()
     opts=budget.settings(cfg)
+    all_stages=("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")
+    if stage_order is not None:
+        if not stage_order or len(set(stage_order))!=len(stage_order) or not set(stage_order)<=set(all_stages):
+            raise ValueError("Invalid stage order")
+        if materials_only or scoring_only or discovery_only:
+            raise ValueError("Conflicting stage selection")
+    if stage_caps is not None and (not set(stage_caps)<=set(all_stages) or any(type(v) is not int or v<1 for v in stage_caps.values())):
+        raise ValueError("Invalid stage caps")
     directory=Path(directory) if directory is not None else operation_root()
     with budget.process_lock(directory/"operation.lock"):
         conn=conn if conn is not None else init_db()
@@ -92,7 +100,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
         try:
             using_default = stages is None
             stages=stages if stages is not None else default_stages(conn,cfg,opts,stop_requested,progress)
-            for kind in (("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")):
+            for kind in (stage_order if stage_order is not None else ("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else all_stages):
                 if stop_requested():
                     state="stopped"
                     notify("Stopped between stages; completed work retained.")
@@ -115,7 +123,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                 maximum=opts[kind]
                 # One discovery cycle per launcher run; other stages consume
                 # at most their remaining day allowance.
-                count=budget.start_stage(conn,ident,date,kind,maximum,1 if kind=="discovery_runs" else maximum)
+                count=budget.start_stage(conn,ident,date,kind,maximum,1 if kind=="discovery_runs" else min(maximum,(stage_caps or {}).get(kind,maximum)))
                 if count==0:
                     results[kind]={"state":"budget_exhausted","actual":0}
                     notify(kind+": daily budget exhausted")
