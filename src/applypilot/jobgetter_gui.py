@@ -268,6 +268,45 @@ def create_app(token,port,controller=None):
         ctl.short_action("recover",action)
         return {"status":"started"}
 
+    @app.get("/api/career")
+    def career_read():
+        from applypilot import career
+        from applypilot.database import get_connection
+        return career.snapshot(get_connection())
+
+    @app.post("/api/career-history")
+    def career_history(body:dict):
+        from applypilot import career
+        from applypilot.database import get_connection
+        return {"revisions":career.history(get_connection(),body.get("id"))}
+
+    @app.post("/api/career")
+    def career_write(body:dict):
+        from applypilot import career
+        from applypilot.database import get_connection
+        from applypilot.materials import root_path
+        # A short synchronous local edit; no async acknowledgement before commit.
+        # Freeze source edits during all workers, so scoring sees one snapshot.
+        with ctl.lock:
+            if ctl.busy:
+                raise BusyError("Stop or finish the active run before changing career facts")
+            with budget.process_lock(operations.operation_root()/"operation.lock"):
+                conn=get_connection()
+                action=body.get("action")
+                if action=="import":
+                    result={"added":career.import_resume(conn,root_path())}
+                elif action=="mode":
+                    career.set_mode(conn,body.get("local_only"),body.get("revision"))
+                    result={}
+                elif action in ("draft","approve","retire"):
+                    if action in ("approve","retire") and body.get("confirmed") is not True:
+                        raise ValueError("Confirm this exact fact revision")
+                    result=career.save(conn,body.get("content"),body.get("id"),body.get("expected_revision"),
+                                       approve=action=="approve",retire=action=="retire")
+                else:
+                    raise ValueError("Unknown career action")
+                return {"result":result,**career.snapshot(conn)}
+
     @app.get("/api/settings")
     def settings():
         return {"values":budget.settings(),"revision":config_revision(),"maxima":budget.MAXIMA}
