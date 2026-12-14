@@ -107,6 +107,18 @@ def normalize_feed(provider, data):
                    "salary": None, "full_description": plain(item.get("jobDescription") or item.get("jobExcerpt")),
                    "description_is_excerpt": not bool(item.get("jobDescription")),
                    "site": provider, "listing_only": True}
+    elif provider == "jobseveryhour":
+        from urllib.parse import urlsplit
+        for item in data["jobs"][:30]:
+            url=item.get("url") or ""
+            parsed=urlsplit(url)
+            if parsed.scheme!="https" or parsed.hostname!="jobseveryhour.com" or parsed.username or parsed.password or parsed.port not in (443,None) or not parsed.path.startswith("/job/"):
+                continue
+            loc=item.get("location") or ""
+            if item.get("remote") is True and "remote" not in loc.lower():
+                loc+=" Remote"
+            yield {"url":url,"title":item.get("title"),"location":loc.strip(),"salary":item.get("salary"),
+                   "full_description":"","site":provider,"listing_only":True}
     elif provider == "usajobs":
         for item in data["SearchResult"]["SearchResultItems"]:
             row = item["MatchedObjectDescriptor"]
@@ -157,6 +169,8 @@ def available_boards(cfg):
         boards.add("usajobs")
     if os.getenv("ADZUNA_APP_ID") and os.getenv("ADZUNA_APP_KEY"):
         boards.add("adzuna")
+    if opts.get("jobseveryhour",False):
+        boards.add("jobseveryhour")
     disabled = set(opts.get("disabled_boards") or [])
     return boards - disabled
 
@@ -173,6 +187,15 @@ def fetch_board(client, provider, cfg, attempt):
         url, params = "https://remotive.com/api/remote-jobs", {"category": "software-dev"}
     elif provider == "jobicy":
         url, params = "https://jobicy.com/api/jobs", {"count": 100, "geo": "usa"}
+    elif provider == "jobseveryhour":
+        # Rotate documented skill feeds when relevant; one request per scheduled run.
+        terms=" ".join(queries(cfg)).casefold()
+        paths=["remote.json"]
+        if "c#" in terms or "csharp" in terms:
+            paths.append("skills/csharp.json")
+        if ".net" in terms or "dotnet" in terms:
+            paths.append("skills/dotnet.json")
+        url,params="https://jobseveryhour.com/api/v1/"+paths[max(0,attempt-1)%len(paths)],{}
     elif provider == "usajobs":
         url = "https://data.usajobs.gov/api/Search"
         params = {"Keyword": query_slice(cfg, attempt, 1)[0], "ResultsPerPage": 50,

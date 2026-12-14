@@ -53,7 +53,14 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
 def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answer_root=None):
     registry.initialize(conn)
     ledger.initialize(conn)
-    coverage=registry.coverage(conn,cfg.get("jobgetter",{}).get("approved_ats",[]))
+    from applypilot.discovery.expansion import authorized
+    discovery_opts=cfg.get("jobgetter",{})
+    disabled=set(discovery_opts.get("disabled_ats") or [])
+    if discovery_opts.get("workday",True) is False:
+        disabled.add("workday")
+    if discovery_opts.get("direct_feeds",True) is False:
+        disabled.update(registry.PLATFORMS)
+    coverage=registry.coverage(conn,discovery_opts.get("approved_ats",[]),authorized=authorized(cfg),disabled=disabled)
     # Registry coverage may include recognizable sources which are not enabled.
     # Keep actual attempted/successful counters distinct from candidates.
     last=conn.execute("SELECT report FROM discovery_runs WHERE ended IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()

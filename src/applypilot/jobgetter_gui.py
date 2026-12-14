@@ -290,8 +290,23 @@ def create_app(token,port,controller=None):
                 rev=body.get("revision")
                 if rev!=config_revision():
                     raise ValueError("Search configuration changed")
-                cfg=controls.configure(load_search_config() or {},body.get("source"),
-                                       body.get("enabled"),body.get("basis",""),body.get("confirmed"))
+                cfg=load_search_config() or {}
+                from applypilot.discovery import expansion
+                action=body.get("action","jobspy")
+                if action=="jobspy":
+                    controls.configure(cfg,body.get("source"),body.get("enabled"),body.get("basis",""),body.get("confirmed"))
+                elif body.get("confirmed") is not True:
+                    raise ValueError("Confirm the configuration change")
+                elif action=="register_employer":
+                    expansion.registration(cfg,body.get("url"),body.get("name",""),True,body.get("basis",""))
+                elif action=="revoke_employer":
+                    expansion.revoke(cfg,body.get("provider"),body.get("token"))
+                elif action=="toggle_feed":
+                    expansion.toggle_board(cfg,body.get("source"),body.get("enabled"))
+                elif action=="queries":
+                    expansion.save_queries(cfg,body.get("queries"))
+                else:
+                    raise ValueError("Unknown discovery configuration action")
                 old=SEARCH_CONFIG_PATH.read_bytes() if SEARCH_CONFIG_PATH.exists() else None
                 if old is not None:
                     atomic_write(operations.operation_root()/"config-backups"/(sha(old)+".yaml"),old)
