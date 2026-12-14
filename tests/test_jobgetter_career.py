@@ -95,3 +95,31 @@ def test_relevance_is_bounded_and_excludes_unrelated(db):
     data=career.approved_snapshot(db)
     assert len(career.relevant(data,[JOB]))==1
     assert career.relevant(data,[JOB],budget=3)==[]
+
+
+def test_career_api_requires_confirmation_and_private_session(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from applypilot import database,jobgetter_gui as gui
+    from applypilot.gui_controller import Controller
+    path=tmp_path/"api-career.db"
+    database.init_db(path)
+    real=database.get_connection
+    monkeypatch.setattr(database,"get_connection",lambda:real(path))
+    monkeypatch.setattr(gui.operations,"operation_root",lambda:tmp_path/"ops")
+    ctl=Controller()
+    token="test-career-token"
+    origin="http://127.0.0.1:8765"
+    headers={"X-JobGetter-Session":token,"Origin":origin}
+    with TestClient(gui.create_app(token,8765,ctl),base_url=origin) as client:
+        assert client.get("/api/career").status_code==401
+        assert client.post("/api/career",json={"action":"approve","content":FACT},headers=headers).status_code==400
+        assert client.get("/api/career",headers=headers).json()["facts"]==[]
+        body={"action":"approve","content":FACT,"confirmed":True}
+        response=client.post("/api/career",json=body,headers=headers)
+        assert response.status_code==200
+        fact=response.json()["facts"][0]
+        assert fact["status"]=="approved"
+        assert client.post("/api/career-history",json={"id":fact["id"]},headers=headers).json()["revisions"][0]["content"]==FACT
+        ctl.busy=True
+        assert client.post("/api/career",json=body,headers=headers).status_code==409
+    database.close_connection(path)
