@@ -212,12 +212,14 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     from applypilot.jobgetter_policy import load_policy
     policy = load_policy()
     summary = approved_summary()
+    from applypilot.career import approved_snapshot
+    career_data=approved_snapshot(conn)
     router = make_router()
     router.stop_requested=stop_requested
     t0 = time.time()
     scored = errors = 0
     try:
-        for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested):
+        for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested, career_data=career_data if career_data["facts"] or career_data["local_only"] else None):
             now = datetime.now(timezone.utc).isoformat()
             conn.execute("BEGIN IMMEDIATE")
             for job, result in zip(batch, results, strict=True):
