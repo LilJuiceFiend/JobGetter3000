@@ -34,8 +34,13 @@ reviewed source into a new independent runtime, checks dependencies and
 imports, then switches the deployment receipt only after successful
 migration or update backup. Failed updates keep the old runtime selected.
 First-time migration requires explicit confirmation that legacy processes
-are stopped. A failed initial installation may leave a partial directory;
-preserve it and seek diagnosis rather than deleting it. If the default
+are stopped. The installer checks the local Ollama API directly (without a system proxy)
+before initial migration and identifies the failed installation stage.
+An empty partial deployment or one containing only a zero-byte launcher.lock
+can be retried after the old engine and other installers are closed. The
+installer acquires the lock and checks again before writing private data.
+Any other partial directory is refused; preserve it and seek diagnosis
+rather than deleting it. If the default
 JobGetter3000 shortcut is already pointing elsewhere, it is preserved.
 Otherwise the installer uses the existing icon if present.
 

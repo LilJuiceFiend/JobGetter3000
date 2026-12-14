@@ -9,6 +9,35 @@ $receipt = Join-Path $root 'deployment.json'
 $data = Join-Path $root 'data'
 $lock = $null
 $exitCode = 1
+$stage = 'initial checks'
+function Assert-OllamaModel([string]$ModelName, [string]$TagsUri = 'http://127.0.0.1:11434/api/tags') {
+    # The loopback health check must not use the Windows system proxy.
+    $response = $null
+    $reader = $null
+    try {
+        $request = [Net.HttpWebRequest]::Create($TagsUri)
+        $request.Proxy = $null
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = 10000
+        $request.ReadWriteTimeout = 10000
+        $response = $request.GetResponse()
+        if ([int]$response.StatusCode -ne 200) { throw 'Unexpected HTTP status.' }
+        $reader = New-Object IO.StreamReader($response.GetResponseStream())
+        $models = $reader.ReadToEnd() | ConvertFrom-Json
+        if ($null -eq $models -or $models.PSObject.Properties.Name -notcontains 'models') {
+            throw 'Invalid Ollama tags response.'
+        }
+    } catch {
+        throw ('Ollama local API check failed: ' + $_.Exception.Message +
+            '. Start Ollama and check ollama list; then retry. No model was downloaded.')
+    } finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+        if ($null -ne $response) { $response.Dispose() }
+    }
+    if (-not @($models.models | Where-Object { $_.name -ceq $ModelName }).Count) {
+        throw "Ollama model unavailable: $ModelName. Check ollama list."
+    }
+}
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
@@ -37,21 +66,45 @@ try {
     }
     $first = -not (Test-Path -LiteralPath $receipt)
     if ($first -and (Test-Path -LiteralPath $root)) {
-        throw 'Existing partial deployment without a receipt. Preserve it and inspect before retrying; no data overwritten.'
+        # Only an empty bootstrap directory or a zero-byte launcher lock is
+        # recoverable automatically. Any other file may be private data.
+        $entries = @(Get-ChildItem -LiteralPath $root -Force)
+        if (@($entries | Where-Object {
+            $_.Name -cne 'launcher.lock' -or $_.PSIsContainer -or
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -ne 0
+        }).Count) {
+            throw 'Existing partial deployment contains files beyond the empty launcher lock. Preserve it and inspect; no data overwritten.'
+        }
     }
     $old = Join-Path $env:LOCALAPPDATA 'JobEngine\data'
     if ($first) {
         if (-not (Test-Path -LiteralPath (Join-Path $old 'applypilot.db') -PathType Leaf)) {
             throw 'Original JobEngine database not found. No migration performed.'
         }
+        $stage = 'Ollama preflight'
+        Write-Host "Checking local Ollama model $Model before migration..."
+        Assert-OllamaModel $Model
         if ((Read-Host 'Close old Job Engine and all its workers. Type CLOSED to confirm') -cne 'CLOSED') {
             throw 'Migration cancelled.'
         }
-        [void](New-Item -ItemType Directory -Path $root)
+        $stage = 'deployment directory and lock'
+        if (-not (Test-Path -LiteralPath $root)) {
+            [void](New-Item -ItemType Directory -Path $root)
+        }
+    }
+    $stage = 'deployment lock'
+    Assert-NoReparse (Join-Path $root 'launcher.lock')
+    $lock = [IO.File]::Open((Join-Path $root 'launcher.lock'),'OpenOrCreate','ReadWrite','None')
+    if ($first) {
+        # Recheck under the exclusive lock in case another installer ran.
+        $entries = @(Get-ChildItem -LiteralPath $root -Force)
+        if (@($entries | Where-Object { $_.Name -cne 'launcher.lock' }).Count -or $lock.Length -ne 0) {
+            throw 'Deployment changed during preflight. Preserve it and retry only after inspection.'
+        }
+        $stage = 'private deployment ACL'
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         Invoke-Checked 'icacls.exe' @($root,'/inheritance:r','/grant:r',('*'+$sid+':(OI)(CI)F'),'*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F')
     }
-    $lock = [IO.File]::Open((Join-Path $root 'launcher.lock'),'OpenOrCreate','ReadWrite','None')
     $previous = $null
     if (-not $first) {
         $previous = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
@@ -60,6 +113,8 @@ try {
         }
         if (-not $PSBoundParameters.ContainsKey('Model')) { $Model = $previous.model }
     }
+    $stage = 'Git source verification and update'
+    Write-Host 'Checking approved source...'
     $remote = 'https://github.com/LilJuiceFiend/JobGetter3000.git'
     if (-not (Test-Path -LiteralPath $source)) {
         Invoke-Checked 'git' @('clone','--branch','main',$remote,$source)
@@ -79,8 +134,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not read commit.' }
     $upstream = & git -C $source rev-parse origin/main
     if ($LASTEXITCODE -ne 0 -or $commit -cne $upstream) { throw 'Local main differs from approved origin/main.' }
-    $models = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10
-    if (-not @($models.models | Where-Object { $_.name -ceq $Model }).Count) { throw "Ollama model unavailable: $Model" }
+    $stage = 'Ollama model check'
+    Write-Host "Checking local Ollama model $Model..."
+    Assert-OllamaModel $Model
     if ($previous -and $previous.commit -eq $commit -and $previous.model -eq $Model -and
         $previous.PSObject.Properties.Name -contains 'release') {
         $existing = Join-Path $root $previous.release
@@ -96,17 +152,24 @@ try {
         $release = Join-Path $root $relative
         [void](New-Item -ItemType Directory -Path $release)
         $venv = Join-Path $release 'venv'
+        $stage = 'Python virtual environment'
+        Write-Host 'Creating isolated Python runtime...'
         if ($Python) { Invoke-Checked $Python @('-m','venv',$venv) }
         else { Invoke-Checked 'py' @('-3.12','-m','venv',$venv) }
         $exe = Join-Path $venv 'Scripts\python.exe'
+        $stage = 'Python dependency installation'
+        Write-Host 'Installing reviewed package and dependencies...'
         Invoke-Checked $exe @('-I','-m','pip','install',($source+'[discovery,gui]'))
         Invoke-Checked $exe @('-I','-m','pip','check')
         Copy-Item -LiteralPath (Join-Path $source 'scripts\launch_jobgetter_pass65.py') -Destination (Join-Path $release 'launch.py')
         Copy-Item -LiteralPath (Join-Path $source 'scripts\migrate_jobgetter_pass65.py') -Destination (Join-Path $release 'migrate.py')
         Copy-Item -LiteralPath (Join-Path $source 'scripts\snapshot_jobengine.py') -Destination (Join-Path $release 'snapshot.py')
+        $stage = 'Runtime import validation'
         $env:APPLYPILOT_DIR = $data
         $env:JOBGETTER_ROUTING = '1'
         Invoke-Checked $exe @('-I','-c','import applypilot.jobgetter_gui, applypilot.jobgetter_benchmark')
+        $stage = 'Data migration or upgrade snapshot'
+        Write-Host 'Validating private data backup...'
         if ($first) {
             Invoke-Checked $exe @('-I',(Join-Path $release 'migrate.py'),'--source',$old,'--data',$data,'--backup',(Join-Path $root 'backups'),'--confirm-closed')
         } else {
@@ -116,6 +179,7 @@ try {
         }
         & $exe -I -m pip freeze | Set-Content -LiteralPath (Join-Path $release 'installed-packages.txt') -Encoding UTF8
         if ($LASTEXITCODE -ne 0) { throw 'Dependency receipt failed.' }
+        $stage = 'Deployment receipt publication'
         $temp = Join-Path $root ('deployment-' + $stamp + '.json')
         @{commit=$commit;model=$Model;release=$relative;created=(Get-Date).ToString('o')} |
             ConvertTo-Json | Set-Content -LiteralPath $temp -Encoding UTF8
@@ -125,6 +189,7 @@ try {
         }
     }
     # The old desktop shortcut remains available. Only manage our stable name.
+    $stage = 'Desktop shortcut'
     $desktop = [Environment]::GetFolderPath('Desktop')
     $linkPath = Join-Path $desktop 'JobGetter3000.lnk'
     $launcher = Join-Path $homeRoot 'Start-JobEngine.ps1'
@@ -145,7 +210,7 @@ try {
     Write-Host 'JobGetter3000 is installed. Open Start-JobEngine.ps1 or the JobGetter3000 shortcut.'
     $exitCode = 0
 } catch {
-    Write-Host ('Installation stopped: '+$_.Exception.Message) -ForegroundColor Red
+    Write-Host ('Installation stopped during '+$stage+': '+$_.Exception.Message) -ForegroundColor Red
     Write-Host 'Do not delete the old installation or any private backup.'
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
