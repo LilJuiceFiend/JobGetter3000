@@ -10,6 +10,8 @@ ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate', 'prot
 def triage(conn, policy=None):
     policy = policy or load_policy()
     counts = Counter()
+    from applypilot.duplicates import links
+    manual=links(conn)
     # Prefer records with application history, prepared materials, or enrichment.
     # Distinct requisition identities survive even when their titles are identical.
     conn.execute("BEGIN IMMEDIATE")
@@ -23,6 +25,11 @@ def triage(conn, policy=None):
         """)]
         seen = {}
         for job in rows:
+            if job["url"] in manual:
+                conn.execute("UPDATE jobs SET jobgetter_state='duplicate',jobgetter_reason=? WHERE url=?",
+                             (json.dumps(["User confirmed duplicate of "+manual[job["url"]]]),job["url"]))
+                counts["duplicate"]+=1
+                continue
             result = assess(job, policy)
             state, reasons = result["state"], result["reasons"]
             keys = identity_keys(job)
