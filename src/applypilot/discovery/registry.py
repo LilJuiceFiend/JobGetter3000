@@ -169,6 +169,7 @@ def seed(conn, cfg, seed_file=None):
 def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=(), authorized=()):
     now = time.time() if now is None else now
     allowed = set(AUTO) | (set(approved) & OPTIONAL) if board_names is None else set(board_names)
+    authorized=set(authorized)
     if board_names is None:
         allowed |= {p for p,t in authorized if p in OPTIONAL}
     allowed -= set(disabled)
