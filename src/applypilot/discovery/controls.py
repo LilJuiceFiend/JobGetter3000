@@ -37,7 +37,8 @@ def status(conn,cfg):
             "enabled":name in enabled,"permission_recorded":name in allowed,"basis":reason,
             "paused_until":pause[0] if pause and pause[0]>now else None,
             **(dict(row) if row else {"last_status":None,"last_attempt":None,"last_success":None,"new_total":0,"next_due":None})})
-    return {"installed":installed,"version":installed_version,"sources":sources,
+    from applypilot.discovery.expansion import snapshot
+    return {"expansion":snapshot(conn,cfg),"installed":installed,"version":installed_version,"sources":sources,
             "legacy_opt_in":bool(opts.get("allow_jobspy")) and not bool(allowed),
             "manual_sources": [{"name":name,"website":entry[1]} for name,entry in sorted(registry.CATALOG.items())]}
 
