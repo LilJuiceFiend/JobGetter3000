@@ -1,22 +1,25 @@
 # Pass 7.1: Observable, actionable job workstation
 
-User feedback from the initial Windows run: scoring shows a 200-attempt allowance with no per-job progress, Gemini probe works but subsequent requests receive HTTP 503, five existing jobs show materials needed, controls are locked while scoring, and generic document filenames are difficult to use.
+Initial Windows feedback: scoring shows a 200-attempt allowance with no per-job progress, Gemini probe works but subsequent requests receive HTTP 503, existing jobs show materials needed, controls are locked while scoring, and generic document filenames are difficult to use.
 
-## 7.1a: immediate diagnostics and UI clarity (this branch)
-- Forward selected scoring and provider progress messages to the local dashboard.
-- Cool down individual cloud models after HTTP 5xx; retain local fallback.
-- Allow read-only details and exact verified downloads while the daily worker runs.
-- Make job-review labels explicit; give downloaded materials a sanitized title and bundle identifier.
-- No new submission behavior; no migration or deletion of existing bundles.
+## Changes in PR 17
+- Forward selected scoring/provider logs, actual batch titles, committed counts and elapsed time. Model-specific HTTP 5xx cooldown; local fallback. Bounded live log, not a full durable event history.
+- Refresh the dashboard at committed stage/batch/item boundaries. Read-only detail and download access during processing. Local review actions use short separate SQLite connections while the daily process lock is held; unrelated operations remain exclusive.
+- Explicit job approval tied to exact posting hash; daily materials stage requires approval. Approved jobs with adequate descriptions automatically request an additional materials-only run when idle or after current daily work. Manual Prepare approved jobs remains available, subject to source approval and daily budgets.
+- Incomplete listings: review, provisionally approve, reject, or paste full posting text. Approval of the new text must be explicit; a provisional approval does not silently carry forward to changed data. Manual approval may bypass the fit threshold, never hard exclusion/duplicate/history gates.
+- Exact document approval tied to posting hash and bundle ID for newly approved jobs. Ready to apply is a manual handoff; no automatic submission. Existing prepared bundles retain legacy route states and access rather than being destroyed or silently marked human-reviewed.
+- Readable title/bundle-based filenames and exact verified download/copy. Existing immutable storage preserved. No employer field invented.
+- Cooperative stop between requests/batches, enrichment attempts and document assemblies. In-flight calls, quota sleeps, and discovery operations cannot necessarily be interrupted immediately. Completed batches remain in SQLite; new runs continue within remaining daily allowances.
+- Recheck job eligibility/approval before publishing a newly rendered bundle. Unregistered files may remain for audit if a job changed mid-render.
+- New document-approval table created idempotently; no existing tables or records removed.
 
-## Remaining 7.1 acceptance criteria (not implemented in this branch)
-- Show actual pending and finished counts, active titles, elapsed time, provider, retry/fallback, last successful progress and failures; retain bounded run logs.
-- Cooperative stop/pause at request or batch boundaries, persist completed results, resume without rescoring or losing decisions; do not claim instant cancellation of in-flight remote inference.
-- Refresh committed results while workers run. Preserve the existing exclusive operation lock for unsafe actions. Design short serialized SQLite transactions or durable action queue for safe review/approval/rejection and feedback while discovery/scoring continue. Test concurrent updates, stale posting hashes and restart recovery.
-- Human-facing queues: Needs information, Review matches, Preparing documents, Review documents, Ready to apply, Applied, Rejected and Later. Every item explains its next action. Missing pay is a review flag, not automatic rejection. Missing descriptions require manual review and optionally supplied posting text; do not invent a score.
-- Approve job before tailoring, tied to exact posting version. Rejection is distinct from negative preference feedback; allow optional rejection reason; no automatic application. Existing auto-preparation remains until this gate is implemented and tested (Pass 7.2 dependency).
-- One job card provides employer link, exact current resume download, cover-letter copy/download, material status and approval. Use human-readable names with unique IDs; preserve immutable versioned originals. No guessing employer identity where unknown.
-- Explicit manual application recording after the user actually submits; Simplify is external and not integrated by this pass.
-- Creative factual tailoring remains in 7.3/7.4; current material generation is conservative and should be described honestly.
+## Remaining work and limits
+- Real Windows test and CI confirmation required. Direct clone was unavailable in the assistant environment.
+- No simultaneous model workers; daily pipeline remains serial, but human review can overlap it. Discovery is still stopped at stage boundary. Pause is implemented as safe stop and rerun, not suspended live requests. Live logs are bounded and in memory; reports and decisions persist.
+- Jobs approved after their stage are picked up by the follow-up preparation run, subject to budgets. Failed or budget-limited preparation can be retried manually. Missing source approvals must be handled in Settings.
+- UI uses a status filter and incomplete-listing table, not eight independent columns. No standalone employer folder export or drag-and-drop, no guaranteed filename company if source lacks company name.
+- Creative factual tailoring and revision feedback remain Pass 7.3/7.4; current materials are conservative original/reordered résumé and template-based cover letter. Simplify remains external.
+- No real application submitted in this development pass.
 
-Acceptance: Windows shortcut launches browser; show progress through synthetic failures and live authorized runs, approve/reject while scoring continues, stop and restart safely, verify no duplicate jobs or accidental submission, and download the correct materials directly from the job without finding internal directories.
+## Acceptance
+Windows shortcut launches browser; synthetic failures and authorized live scoring show progress; approve/reject while scoring continues; stop and restart safely; verify no duplicate jobs or accidental submissions; download correct materials directly from job; check stale posting and bundle approvals.
