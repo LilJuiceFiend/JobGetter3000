@@ -150,6 +150,25 @@ def create_app(token,port,controller=None):
         ctl.respond(nonce,reply)
         return {"status":"recorded"}
 
+    @app.post("/api/duplicate-search")
+    def duplicate_search(body:dict):
+        from applypilot.database import get_connection
+        from applypilot import duplicates
+        return {"jobs":duplicates.search(get_connection(),body["url"],body.get("term"))}
+
+    @app.post("/api/duplicate")
+    def duplicate(body:dict):
+        from applypilot import duplicates
+        if body.get("confirmed") is not True:
+            raise ValueError("Confirm the exact duplicate")
+        def action(conn):
+            if body.get("restore") is True:
+                duplicates.restore(conn,body["url"],body["target"])
+            else:
+                duplicates.mark(conn,body["url"],body["target"],body.get("posting_hash"),body.get("target_hash"))
+            return {"status":"duplicate_restored" if body.get("restore") else "duplicate_linked"}
+        return ctl.short_action("duplicate",action) or {"status":"started"}
+
     @app.post("/api/decision")
     def decision(body:dict):
         def action(conn):
