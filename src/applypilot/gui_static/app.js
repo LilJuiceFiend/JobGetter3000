@@ -202,7 +202,8 @@ function discoveryButtons(){
  const disabled=!!state.busy||discoverySaving;
  $("discover-only").disabled=disabled;
  $("import-posting").disabled=disabled;
- for(const b of $("jobspy-controls").querySelectorAll("button"))b.disabled=disabled;
+ for(const id of ["jobspy-controls","feed-controls","employer-controls"])for(const b of $(id).querySelectorAll("button"))b.disabled=disabled;
+ for(const id of ["register-employer","save-search-terms"])$(id).disabled=disabled;
 }
 function discoveryDate(ts){return ts?new Date(ts*1000).toLocaleString():"Never";}
 function renderDiscovery(){
@@ -222,8 +223,46 @@ function renderDiscovery(){
  select.replaceChildren();
  for(const s of discoveryData.manual_sources){const option=el("option",nice(s.name));option.value=s.name;select.append(option);}
  if(discoveryData.manual_sources.some(s=>s.name===previous))select.value=previous;
- updateImportLink();discoveryButtons();
+ updateImportLink();renderExpansion();discoveryButtons();
 }
+let termsLoaded=false,termsDirty=false;
+function renderExpansion(){
+ const e=discoveryData?.expansion;if(!e)return;
+ const feeds=$("feed-controls");feeds.replaceChildren();
+ for(const f of e.feeds){
+  const card=el("article",null,"job"),actions=el("div",null,"actions");
+  card.append(el("h3",nice(f.name)),el("p",f.enabled?"Enabled":f.credentials_ready?"Disabled":"Credentials missing"));
+  if(f.required_variables.length)card.append(el("p","Required local environment variables: "+f.required_variables.join(", ")));
+  actions.append(link(f.docs,"API documentation / registration"),button(f.enabled?"Disable feed":"Enable feed",()=>{if(!f.enabled&&!f.credentials_ready){notice("Set the required local environment variables and restart.",true);return;}if(confirm((f.enabled?"Disable ":"Enable ")+nice(f.name)+" for future discovery?"))saveExpansion({action:"toggle_feed",source:f.name,enabled:!f.enabled,confirmed:true});},"secondary"));
+  card.append(actions);feeds.append(card);
+ }
+ const employers=$("employer-controls");employers.replaceChildren();
+ if(e.legacy_provider_approvals.length)employers.append(el("p","Existing provider-wide approvals retained: "+e.legacy_provider_approvals.join(", ")+". Removing an employer-specific permission does not override these."));
+ for(const item of e.employers){
+  const card=el("article",null,"job"),actions=el("div",null,"actions");
+  card.append(el("h3",item.name),el("p",nice(item.provider)+" · "+item.token+" · "+nice(item.mode)),el("p","Last result: "+nice(item.last_status||"not attempted")+" · New: "+item.new_total));
+  if(item.docs)actions.append(link(item.docs,"Provider information"));
+  if(item.permission_recorded)actions.append(button("Revoke employer permission",()=>{if(confirm("Remove this employer-specific permission? Existing provider-wide approvals still apply."))saveExpansion({action:"revoke_employer",provider:item.provider,token:item.token,confirmed:true});},"secondary"));
+  card.append(actions);employers.append(card);
+ }
+ if(!termsLoaded||!termsDirty){$("search-terms").value=e.queries.join("\n");termsLoaded=true;}
+}
+async function saveExpansion(body){
+ if(state.busy||discoverySaving||!discoveryData)return false;
+ discoverySaving=true;discoveryButtons();
+ try{await api("discovery-controls",{revision:discoveryData.revision,...body});notice("Discovery configuration saved. Applies on the next run.");if(body.action==="queries")termsDirty=false;await loadDiscovery();return true;}
+ catch(e){notice(e.message,true);return false;}
+ finally{discoverySaving=false;discoveryButtons();}
+}
+$("register-employer").onclick=async()=>{
+ if(!$("employer-confirm").checked){notice("Confirm the employer source first.",true);return;}
+ if(await saveExpansion({action:"register_employer",url:$("employer-url").value,name:$("employer-name").value,basis:$("employer-basis").value,confirmed:true})){
+  for(const id of ["employer-url","employer-name","employer-basis"])$(id).value="";
+  $("employer-confirm").checked=false;
+ }
+};
+$("search-terms").oninput=()=>{termsDirty=true;};
+$("save-search-terms").onclick=()=>{const queries=$("search-terms").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(confirm("Replace the current search keywords? Existing jobs and location settings are preserved."))saveExpansion({action:"queries",queries,confirmed:true});};
 function updateImportLink(){
  const source=discoveryData?.manual_sources.find(s=>s.name===$("import-source").value);
  $("import-source-link").replaceChildren(...(source?[link(source.website,"Open source website")]:[]));
