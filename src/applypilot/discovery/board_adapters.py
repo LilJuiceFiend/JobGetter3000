@@ -188,7 +188,14 @@ def fetch_board(client, provider, cfg, attempt):
     elif provider == "jobicy":
         url, params = "https://jobicy.com/api/jobs", {"count": 100, "geo": "usa"}
     elif provider == "jobseveryhour":
-        url,params="https://jobseveryhour.com/api/v1/remote.json",{}
+        # Rotate documented skill feeds when relevant; one request per scheduled run.
+        terms=" ".join(queries(cfg)).casefold()
+        paths=["remote.json"]
+        if "c#" in terms or "csharp" in terms:
+            paths.append("skills/csharp.json")
+        if ".net" in terms or "dotnet" in terms:
+            paths.append("skills/dotnet.json")
+        url,params="https://jobseveryhour.com/api/v1/"+paths[max(0,attempt-1)%len(paths)],{}
     elif provider == "usajobs":
         url = "https://data.usajobs.gov/api/Search"
         params = {"Keyword": query_slice(cfg, attempt, 1)[0], "ResultsPerPage": 50,
