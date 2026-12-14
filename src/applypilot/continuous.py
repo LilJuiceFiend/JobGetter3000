@@ -25,6 +25,11 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
     cycles=0
     totals={k:0 for k in ORDER}
     day=None
+    def wake_review():
+        for k in ("material_jobs","scoring_jobs","enrichment_jobs"):
+            if k not in cooling:
+                next_due[k]=min(next_due[k],clock())
+
     while not stop_requested():
         cfg=config()
         conn=connection()
@@ -33,6 +38,7 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
         if day!=today:
             if day is not None:
                 notify("New local calendar day; daily allowances renewed.")
+                progress()
             day=today
             next_due={k:0.0 for k in ORDER}
             cooling.clear()
@@ -42,16 +48,14 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
         if not ready:
             possible=[next_due[k]-now for k in ORDER if usage[k]["remaining"]>0]
             delay=max(1,min(MAX_WAIT,min(possible) if possible else MAX_WAIT))
-            reason="Waiting for available work" if possible else "Daily budgets exhausted; waiting for the next local day"
+            reason="Waiting for available work" if possible else "Daily allowances exhausted or disabled; waiting for the next local day"
             update({"phase":"waiting","reason":reason,"next_check_seconds":round(delay),"cycles":cycles,"attempts":dict(totals)})
             notify(reason+" (next check in "+str(round(delay))+"s).")
             woken=wait(delay)
             if woken and not stop_requested():
                 # New review decisions may make material work available. Do not
                 # override error backoff, discovery interval or daily limits.
-                for k in ("material_jobs","scoring_jobs","enrichment_jobs"):
-                    if k not in cooling:
-                        next_due[k]=min(next_due[k],clock())
+                wake_review()
             continue
         cycles+=1
         update({"phase":"working","reason":"Processing bounded work batches","stages":ready,"cycles":cycles,"attempts":dict(totals)})
@@ -66,8 +70,6 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
                 next_due[k]=clock()+ERROR
                 cooling.add(k)
             continue
-        if stop_requested():
-            break
         for k in ready:
             result=report["stages"].get(k,{})
             actual=result.get("actual",0)
@@ -84,7 +86,10 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
                     next_due[k]=clock()+IDLE
                 else:
                     next_due[k]=clock()
+        if stop_requested():
+            break
         # Always yield briefly, even for productive cycles.
-        wait(1)
+        if wait(1) and not stop_requested():
+            wake_review()
     update({"phase":"stopped","reason":"Continuous work stopped","cycles":cycles,"attempts":dict(totals)})
     return {"status":"stopped","cycles":cycles,"attempts":totals}
