@@ -211,9 +211,9 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
 
     from applypilot.jobgetter_policy import load_policy
     policy = load_policy()
-    summary = approved_summary()
     from applypilot.career import approved_snapshot
     career_data=approved_snapshot(conn)
+    summary=None if career_data["local_only"] else approved_summary()
     router = make_router()
     router.stop_requested=stop_requested
     t0 = time.time()
