@@ -406,11 +406,14 @@ def main():
     threading.Thread(target=open_when_ready,daemon=True).start()
     try:
         server.run(sockets=[sock])
+    except KeyboardInterrupt:
+        print("Shutdown requested. Stopping background work at a safe boundary.")
     finally:
         ctl.stop()
         if ctl.thread:
             ctl.thread.join()
         sock.close()
+        print("JobGetter3000 closed.")
 
 
 if __name__=="__main__":
