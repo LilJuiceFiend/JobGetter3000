@@ -319,3 +319,34 @@ def test_daily_scoring_progress_is_forwarded_without_arbitrary_logs(monkeypatch)
     assert "Evaluating jobs 1-5 of 20: Example" in messages
     assert "Local model request: jobgetter" in messages
     assert "Unrelated sensitive diagnostic" not in messages
+
+
+def test_local_review_commit_while_daily_worker_is_busy(tmp_path,monkeypatch):
+    from applypilot import database,gui_controller,operations_review
+    from applypilot.materials import posting_hash
+    from test_jobgetter_pass4 import insert,POST,URL
+    monkeypatch.setattr(database,"DB_PATH",tmp_path/"jobs.db")
+    conn=database.init_db()
+    insert(conn)
+    job=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(URL,)).fetchone())
+    database.close_connection()
+    ctl=Controller()
+    monkeypatch.setattr(ctl,"refresh_checkpoint",lambda:None)
+    gate=threading.Event()
+    ctl.start("daily",lambda:gate.wait(5),refresh=False)
+    try:
+        ctl.short_action("decision",lambda db:operations_review.decide(db,URL,"approve",expected_hash=posting_hash(job)))
+        assert ctl.status()["busy"]
+        conn=database.get_connection()
+        assert operations_review.approved(conn,job)
+        database.close_connection()
+        ctl.short_action("decision",lambda db:operations_review.decide(db,URL,"dismiss",expected_hash=posting_hash(job)))
+        conn=database.get_connection()
+        assert not operations_review.approved(conn,job)
+        database.close_connection()
+        with pytest.raises(BusyError):
+            ctl.short_action("source",lambda _:None)
+    finally:
+        gate.set()
+        ctl.thread.join(5)
+    assert not ctl.thread.is_alive()
