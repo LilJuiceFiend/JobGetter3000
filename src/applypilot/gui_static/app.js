@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const fragment=new URLSearchParams(location.hash.slice(1));
 let token=fragment.get("session")||sessionStorage.getItem("jg-session")||"";
 if(fragment.has("session")){sessionStorage.setItem("jg-session",token);history.replaceState(null,"",location.pathname);}
-let duplicateJob=null;
+let duplicateJob=null,discoveryData=null,discoverySaving=false,discoverySeq=0;
 let careerData=null,careerEditing=null,careerSaving=false,careerLoadSequence=0;
 let state={},snapshot=null,revision=null,source=null,pending=null,rendered=null,polling=false,lastResult=null,feedbackJob=null;
 const labels={overview:"Overview",queue:"Job review",history:"Applications",sources:"Discovery sources",career:"Career knowledge",settings:"Settings & approvals",
@@ -21,7 +21,7 @@ async function api(path,body){const options={headers:{"X-JobGetter-Session":toke
 async function act(path,body={}){try{lastResult=null;await api(path,body);await poll();return true;}catch(e){notice(e.message,true);return false;}}
 function table(parent,heads,rows){parent.replaceChildren();if(!rows.length){empty(parent,"No records yet.");return;}const wrap=el("div",null,"scroll-table"),t=el("table"),head=el("thead"),hr=el("tr"),tb=el("tbody");for(const h of heads)hr.append(el("th",h));head.append(hr);t.append(head);for(const row of rows){const tr=el("tr");for(const x of row){const td=el("td");td.append(x instanceof Node?x:document.createTextNode(String(x??"")));tr.append(td);}tb.append(tr);}t.append(tb);wrap.append(t);parent.append(wrap);}
 function metric(label,value){const n=el("div",null,"metric");n.append(el("span",label),el("strong",value??0));return n;}
-function setPage(page){for(const node of document.querySelectorAll(".page"))node.hidden=node.id!==page;for(const nav of document.querySelectorAll(".nav"))nav.classList.toggle("active",nav.dataset.page===page);$("page-title").textContent=labels[page];$("subtitle").textContent={overview:"Your daily search, organized.",queue:"Review the highest-fit jobs and decide what happens next.",history:"Track verified, manual and uncertain outcomes.",sources:"See what your search actually reached.",career:"Your experience, supported by facts you approve.",settings:"Control your daily workload and approved inputs."}[page];if(page==="settings"&&!revision)loadSettings();if(page==="career")loadCareer();}
+function setPage(page){for(const node of document.querySelectorAll(".page"))node.hidden=node.id!==page;for(const nav of document.querySelectorAll(".nav"))nav.classList.toggle("active",nav.dataset.page===page);$("page-title").textContent=labels[page];$("subtitle").textContent={overview:"Your daily search, organized.",queue:"Review the highest-fit jobs and decide what happens next.",history:"Track verified, manual and uncertain outcomes.",sources:"See what your search actually reached.",career:"Your experience, supported by facts you approve.",settings:"Control your daily workload and approved inputs."}[page];if(page==="settings"&&!revision)loadSettings();if(page==="career")loadCareer();if(page==="sources")loadDiscovery();}
 function renderSnapshot(){if(!snapshot)return;const report=snapshot.report||{},inv=report.inventory||{},q=report.review||{},counts=q.counts||{},apps=report.applications||{};
  $("metrics").replaceChildren(metric("Known postings",inv.total),metric("Scored postings",inv.scored),metric("Eligible for inspection",counts.inspection),metric("Recorded applied jobs",inv.applied));
  $("queue-count").textContent=q.shown||0;$("queue-summary").textContent=(q.shown||0)+" shown · "+(q.preference_count||0)+" rated postings · "+(q.incomplete_count||0)+" incomplete listings · "+(q.closed_postings||[]).length+" closed (saved decisions)";$("budgets").replaceChildren();for(const [k,v] of Object.entries(report.budgets||{})){const row=el("div",null,"budget-label");row.append(el("span",nice(k)),el("small",v.used+" / "+v.limit));const p=el("progress");p.max=Math.max(v.limit,1);p.value=Math.min(v.used,p.max);p.setAttribute("aria-label",nice(k));$("budgets").append(row,p);}
@@ -198,10 +198,66 @@ $("career-mode").onclick=()=>{if(careerData)writeCareer({action:"mode",revision:
 $("career-search").oninput=renderCareer;$("career-filter").onchange=renderCareer;
 $("career-close").onclick=()=>$("career-editor").close();
 $("career-draft").onclick=()=>saveCareer(false);$("career-approve").onclick=()=>saveCareer(true);
+function discoveryButtons(){
+ const disabled=!!state.busy||discoverySaving;
+ $("discover-only").disabled=disabled;
+ $("import-posting").disabled=disabled;
+ for(const b of $("jobspy-controls").querySelectorAll("button"))b.disabled=disabled;
+}
+function discoveryDate(ts){return ts?new Date(ts*1000).toLocaleString():"Never";}
+function renderDiscovery(){
+ if(!discoveryData)return;
+ $("jobspy-status").textContent=discoveryData.installed?"JobSpy installed ("+discoveryData.version+").":"JobSpy is not installed in this release. The normal Windows installer includes the discovery extras.";
+ if(discoveryData.legacy_opt_in)$("jobspy-status").append(el("p","Legacy blanket opt-in is paused until permission is recorded for individual boards."));
+ const root=$("jobspy-controls");root.replaceChildren();
+ for(const source of discoveryData.sources){
+  const card=el("article",null,"job"),actions=el("div",null,"actions");
+  const status=source.paused_until?"Paused until "+discoveryDate(source.paused_until):!source.permission_recorded?"Permission not recorded":!source.enabled?"Disabled by configuration":!discoveryData.installed?"Dependency missing":"Configured (not proof of access)";
+  card.append(el("h3",nice(source.name)),el("p",status),el("p","Last result: "+nice(source.last_status||"not attempted")+" · New jobs: "+source.new_total+" · Last success: "+discoveryDate(source.last_success)));
+  if(source.basis)card.append(el("p","Recorded permission: "+source.basis));
+  actions.append(link(source.website,"Open board manually"),link(source.rules,"Review access rules"),button(source.permission_recorded?"Disable / revoke permission":"Record permission and enable",()=>configureDiscovery(source),"secondary"));
+  card.append(actions);root.append(card);
+ }
+ const select=$("import-source"),previous=select.value;
+ select.replaceChildren();
+ for(const s of discoveryData.manual_sources){const option=el("option",nice(s.name));option.value=s.name;select.append(option);}
+ if(discoveryData.manual_sources.some(s=>s.name===previous))select.value=previous;
+ updateImportLink();discoveryButtons();
+}
+function updateImportLink(){
+ const source=discoveryData?.manual_sources.find(s=>s.name===$("import-source").value);
+ $("import-source-link").replaceChildren(...(source?[link(source.website,"Open source website")]:[]));
+}
+async function loadDiscovery(){
+ const seq=++discoverySeq;
+ try{const result=await api("discovery-controls");if(seq===discoverySeq){discoveryData=result;renderDiscovery();}}catch(e){notice(e.message,true);}
+}
+async function configureDiscovery(source){
+ if(state.busy||discoverySaving||!discoveryData)return;
+ const enable=!source.permission_recorded;
+ const basis=enable?prompt("Describe the actual permission or published rule that allows this automated access. Do not enter credentials."):"";
+ if(basis===null)return;
+ if(enable&&basis.trim().length<12){notice("Record the actual source permission first.",true);return;}
+ if(!confirm(enable?"Confirm you have permission from the source for automated retrieval. A personal login is not sufficient.":"Disable this JobSpy board?"))return;
+ discoverySaving=true;discoveryButtons();
+ try{await api("discovery-controls",{revision:discoveryData.revision,source:source.name,enabled:enable,basis,confirmed:true});notice("Source settings saved. No search started.");await loadDiscovery();}
+ catch(e){notice(e.message,true);}
+ finally{discoverySaving=false;discoveryButtons();}
+}
+$("reload-discovery").onclick=loadDiscovery;
+$("discover-only").onclick=()=>act("run",{discovery_only:true});
+$("import-source").onchange=updateImportLink;
+$("import-posting").onclick=async()=>{
+ if(state.busy||!$("import-confirm").checked){notice("Review and confirm the imported posting first.",true);return;}
+ const body={source:$("import-source").value,title:$("import-title").value,url:$("import-url").value,application_url:$("import-application-url").value,location:$("import-location").value,salary:$("import-salary").value,description:$("import-description").value,full:$("import-full").checked,confirmed:true};
+ if(!body.title.trim()||!body.url.trim()){notice("Title and posting URL are required.",true);return;}
+ if(body.full&&body.description.trim().length<=200){notice("Paste the full description or uncheck the full-description box.",true);return;}
+ if(await act("import-posting",body)){$("import-confirm").checked=false;notice("Import started. Check the result before clearing the form.");}
+};
 async function loadSettings(){try{const d=await api("settings");revision=d.revision;$("settings-fields").replaceChildren();for(const [k,v] of Object.entries(d.values)){const row=el("label",null,"settings-row");row.append(el("span",nice(k)));const input=el("input");input.type="number";input.min=["min_score","review_items"].includes(k)?1:0;input.max=d.maxima[k];input.step=1;input.value=v;input.dataset.key=k;row.append(input);$("settings-fields").append(row);}}catch(e){notice(e.message,true);}}
 async function loadSource(){try{source=await api("source");$("source-text").textContent=source.available?source.text:"Original resume.txt and resume.pdf are required in the configured data directory.";$("source-confirm").checked=false;$("source-pdf").disabled=!source.available;$("approve-source").disabled=!source.available;}catch(e){notice(e.message,true);}}
 function showReview(r){if(!r){if($("review-dialog").open)$("review-dialog").close();pending=null;$("review-content").textContent="";$("review-reply").value="";return;}if(pending===r.id)return;pending=r.id;$("review-content").textContent=r.lines.join("\n\n");$("review-prompt").textContent=r.prompt;$("review-reply").value="";if(!$("review-dialog").open)$("review-dialog").showModal();}
-async function poll(){if(polling)return;polling=true;try{const oldBusy=state.busy;state=await api("status");snapshot=state.snapshot;const key=JSON.stringify(snapshot);if(key!==rendered||oldBusy!==state.busy){rendered=key;renderSnapshot();}$("activity").hidden=!state.busy;$("activity-title").textContent=nice(state.kind||"Working");$("progress").textContent=(state.messages||[]).join("\n")||(state.stop_requested?"Stop requested; waiting for safe boundary.":"Working…");careerButtons();if(oldBusy!==state.busy&&careerData)renderCareer();$("start").disabled=state.busy;$("score-pending").disabled=state.busy;$("prepare").disabled=state.busy;$("refresh").disabled=state.busy;$("stop").hidden=!state.busy;$("stop").disabled=state.stop_requested;for(const id of ["save-settings","load-source","load-answers","approve-answers","recover"])$(id).disabled=state.busy;$("approve-source").disabled=state.busy||!source?.available;showReview(state.review);const resultKey=JSON.stringify([state.kind,state.result]);if(!state.busy&&state.result&&(oldBusy||resultKey!==lastResult)){lastResult=resultKey;notice("Result: "+nice(state.result.status)+(state.result.reason?" · "+state.result.reason:"")+(state.result.blockers?.length?" · "+state.result.blockers.join("; "):""),["uncertain","review_required"].includes(state.result.status));if(state.kind==="settings")loadSettings();}}catch(e){notice(e.message+" · Reopen the private launcher URL if needed.",true);}finally{polling=false;}}
+async function poll(){if(polling)return;polling=true;try{const oldBusy=state.busy;state=await api("status");snapshot=state.snapshot;const key=JSON.stringify(snapshot);if(key!==rendered||oldBusy!==state.busy){rendered=key;renderSnapshot();}$("activity").hidden=!state.busy;$("activity-title").textContent=nice(state.kind||"Working");$("progress").textContent=(state.messages||[]).join("\n")||(state.stop_requested?"Stop requested; waiting for safe boundary.":"Working…");careerButtons();discoveryButtons();if(oldBusy!==state.busy&&careerData)renderCareer();if(oldBusy&&!state.busy&&!$("sources").hidden)loadDiscovery();$("start").disabled=state.busy;$("score-pending").disabled=state.busy;$("prepare").disabled=state.busy;$("refresh").disabled=state.busy;$("stop").hidden=!state.busy;$("stop").disabled=state.stop_requested;for(const id of ["save-settings","load-source","load-answers","approve-answers","recover"])$(id).disabled=state.busy;$("approve-source").disabled=state.busy||!source?.available;showReview(state.review);const resultKey=JSON.stringify([state.kind,state.result]);if(!state.busy&&state.result&&(oldBusy||resultKey!==lastResult)){lastResult=resultKey;notice("Result: "+nice(state.result.status)+(state.result.reason?" · "+state.result.reason:"")+(state.result.blockers?.length?" · "+state.result.blockers.join("; "):""),["uncertain","review_required"].includes(state.result.status));if(state.kind==="settings")loadSettings();}}catch(e){notice(e.message+" · Reopen the private launcher URL if needed.",true);}finally{polling=false;}}
 document.querySelectorAll(".nav").forEach(n=>n.addEventListener("click",()=>setPage(n.dataset.page)));
 $("refresh").onclick=()=>act("refresh");$("start").onclick=()=>act("run");$("score-pending").onclick=()=>act("run",{scoring_only:true});$("prepare").onclick=()=>act("run",{materials_only:true});$("stop").onclick=()=>act("stop");
 $("search").oninput=renderJobs;$("filter").onchange=renderJobs;$("show-deferred").onchange=renderJobs;$("history-search").oninput=renderHistory;$("close-detail").onclick=()=>$("details").close();

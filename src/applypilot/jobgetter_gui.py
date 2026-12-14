@@ -116,6 +116,8 @@ def create_app(token,port,controller=None):
             ctl.run_daily(materials_only=True)
         elif body.get("scoring_only") is True:
             ctl.run_daily(scoring_only=True)
+        elif body.get("discovery_only") is True:
+            ctl.run_daily(discovery_only=True)
         else:
             ctl.run_daily()
         return {"status":"started"}
@@ -267,6 +269,44 @@ def create_app(token,port,controller=None):
             return {"status":"recovered","count":ledger.recover(conn)}
         ctl.short_action("recover",action)
         return {"status":"started"}
+
+    @app.get("/api/discovery-controls")
+    def discovery_controls():
+        from applypilot.discovery import controls
+        from applypilot.database import init_db,close_connection
+        conn=init_db()
+        try:
+            return {"revision":config_revision(),**controls.status(conn,load_search_config() or {})}
+        finally:
+            close_connection()
+
+    @app.post("/api/discovery-controls")
+    def discovery_controls_write(body:dict):
+        from applypilot.discovery import controls
+        with ctl.lock:
+            if ctl.busy:
+                raise BusyError("Finish or stop the current run first")
+            with budget.process_lock(operations.operation_root()/"operation.lock"):
+                rev=body.get("revision")
+                if rev!=config_revision():
+                    raise ValueError("Search configuration changed")
+                cfg=controls.configure(load_search_config() or {},body.get("source"),
+                                       body.get("enabled"),body.get("basis",""),body.get("confirmed"))
+                old=SEARCH_CONFIG_PATH.read_bytes() if SEARCH_CONFIG_PATH.exists() else None
+                if old is not None:
+                    atomic_write(operations.operation_root()/"config-backups"/(sha(old)+".yaml"),old)
+                if rev!=config_revision():
+                    raise ValueError("Search configuration changed")
+                atomic_write(SEARCH_CONFIG_PATH,yaml.safe_dump(cfg,sort_keys=False,allow_unicode=True).encode("utf-8"))
+        return {"status":"saved"}
+
+    @app.post("/api/import-posting")
+    def import_posting(body:dict):
+        from applypilot.discovery import controls
+        def action(conn):
+            stats=controls.import_posting(conn,body)
+            return {"status":"posting_imported" if stats["new"] else "already_known" if stats["existing"] else "filtered_by_policy",**stats}
+        return ctl.short_action("import_posting",action) or {"status":"started"}
 
     @app.get("/api/career")
     def career_read():

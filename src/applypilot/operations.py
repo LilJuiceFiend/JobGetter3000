@@ -69,7 +69,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
             "application_execution":"never performed by daily runner"}
 
 
-def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False):
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False):
     from applypilot.jobgetter_router import enabled
     if not enabled():
         raise ValueError("Set JOBGETTER_ROUTING=1")
@@ -85,7 +85,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
         try:
             using_default = stages is None
             stages=stages if stages is not None else default_stages(conn,cfg,opts,stop_requested,progress)
-            for kind in (("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")):
+            for kind in (("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else ("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")):
                 if stop_requested():
                     state="stopped"
                     notify("Stopped between stages; completed work retained.")
