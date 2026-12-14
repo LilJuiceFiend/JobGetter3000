@@ -116,6 +116,8 @@ def create_app(token,port,controller=None):
             ctl.run_daily(materials_only=True)
         elif body.get("scoring_only") is True:
             ctl.run_daily(scoring_only=True)
+        elif body.get("discovery_only") is True:
+            ctl.run_daily(discovery_only=True)
         else:
             ctl.run_daily()
         return {"status":"started"}
