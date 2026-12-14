@@ -11,11 +11,11 @@ def triage(conn, policy=None):
     policy = policy or load_policy()
     counts = Counter()
     from applypilot.duplicates import links
-    manual=links(conn)
     # Prefer records with application history, prepared materials, or enrichment.
     # Distinct requisition identities survive even when their titles are identical.
     conn.execute("BEGIN IMMEDIATE")
     try:
+        manual=links(conn)
         rows = [dict(row) for row in conn.execute("""
             SELECT * FROM jobs ORDER BY
                 CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0
