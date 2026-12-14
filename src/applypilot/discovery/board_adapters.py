@@ -130,6 +130,18 @@ def normalize_feed(provider, data):
         raise ValueError("Unknown board feed")
 
 
+def permitted_jobspy(cfg):
+    """A blanket opt-in is not source-specific permission."""
+    records=cfg.get("jobgetter",{}).get("jobspy_permissions",{})
+    if not isinstance(records,dict):
+        return set()
+    return {name for name,record in records.items() if name in JOBSPY
+            and isinstance(record,dict) and isinstance(record.get("basis"),str)
+            and len(record["basis"].strip())>=12
+            and type(record.get("confirmed_at")) in (int,float)
+            and record["confirmed_at"]>0}
+
+
 def available_boards(cfg):
     opts = cfg.get("jobgetter", {})
     boards = set(PUBLIC)
@@ -140,7 +152,7 @@ def available_boards(cfg):
     # Only configured JobSpy boards; explicit access acknowledgement required.
     if opts.get("jobspy", True) and opts.get("allow_jobspy", False):
         configured = cfg.get("boards", cfg.get("sites", ["indeed", "google"]))
-        boards |= set(configured or []) & JOBSPY
+        boards |= set(configured or []) & permitted_jobspy(cfg)
     if os.getenv("USAJOBS_API_KEY") and os.getenv("USAJOBS_EMAIL"):
         boards.add("usajobs")
     if os.getenv("ADZUNA_APP_ID") and os.getenv("ADZUNA_APP_KEY"):
