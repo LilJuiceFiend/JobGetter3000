@@ -198,7 +198,7 @@ def verify_bundle(root, job, bundle_id, approval=None):
     return {"bundle_id": bundle_id, "manifest": manifest, "paths": paths}
 
 
-def eligible_jobs(conn, min_score=8):
+def eligible_jobs(conn, min_score=8, manual_approval=None):
     # Old prepared files are not approval. Re-evaluate state without discarding
     # legacy history; applied, in-progress, and duplicate jobs remain excluded.
     from applypilot.jobgetter_policy import assess, load_policy, identity_keys
@@ -215,7 +215,7 @@ def eligible_jobs(conn, min_score=8):
             continue
         if job.get("apply_status") not in (None, "failed") or not job.get("full_description"):
             continue
-        if (job.get("fit_score") or 0) < min_score or assess(job, policy)["state"] == "reject":
+        if ((job.get("fit_score") or 0) < min_score and not (manual_approval and manual_approval(job))) or assess(job, policy)["state"] == "reject":
             continue
         if keys & seen or job.get("jobgetter_state") in ("reject","duplicate"):
             continue
@@ -232,7 +232,7 @@ def latest_valid(conn, root, job, approval=None):
     return verify_bundle(root, job, row[0], approval) if row else None
 
 
-def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, job_filter=None):
+def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, job_filter=None, manual_approval=None, stop_requested=lambda:False, progress=lambda:None):
     from applypilot.database import init_db
     conn = conn if conn is not None else init_db()
     root = Path(root) if root is not None else root_path()
@@ -241,12 +241,14 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
     started = time.monotonic()
     stats = {"approved": 0, "failed": 0, "errors": 0, "existing": 0, "fallback": 0}
     attempted = 0
-    jobs=eligible_jobs(conn,min_score)
+    jobs=eligible_jobs(conn,min_score,manual_approval=manual_approval)
     if job_filter is not None:
         from applypilot import preferences
         model=preferences.load(conn)
         jobs=sorted(jobs,key=lambda job:-preferences.rank(job,model)["priority"])
     for job in jobs:
+        if stop_requested():
+            break
         if job_filter is not None and not job_filter(job):
             continue
         if limit > 0 and attempted >= limit:
@@ -274,6 +276,7 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
             conn.rollback()
             stats["errors"] += 1
             log.warning("Material assembly failed (%s)", type(exc).__name__)
+        progress()
     stats["elapsed"] = round(time.monotonic()-started,2)
     log.info("Material assembly: %s", stats)
     return stats
