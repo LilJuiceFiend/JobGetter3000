@@ -143,10 +143,17 @@ def generate(root,job,approval,career_data,renderer,router,feedback=""):
                                   validate_review,max_tokens=700)
     resume,cover=assemble(original,plan)
     if plan["rewrites"] or plan["profile"]:
-        base_text,base_pages=valid_pdf(pdf)
-        if compact(base_text)!=compact(original):
-            raise ValueError("Original resume text and PDF do not match")
-        resume_pdf=render_checked(resume,renderer,min(3,max(2,base_pages)))
+        try:
+            base_text,base_pages=valid_pdf(pdf)
+            if compact(base_text)!=compact(original):
+                raise ValueError("Original resume text and PDF do not match")
+            resume_pdf=render_checked(resume,renderer,min(3,max(2,base_pages)))
+        except Exception:
+            # Keep the independently reviewed cover, but discard every resume
+            # change if its source or rendering cannot be verified.
+            plan={**plan,"rewrites":[],"profile":[]}
+            resume_pdf=pdf
+            resume=original
     else:
         resume_pdf=pdf
         resume=original
