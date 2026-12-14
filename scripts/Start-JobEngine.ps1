@@ -7,6 +7,34 @@ $data = Join-Path $root 'data'
 $receipt = Join-Path $root 'deployment.json'
 $lock = $null
 $code = 1
+function Assert-OllamaModel([string]$ModelName, [string]$TagsUri = 'http://127.0.0.1:11434/api/tags') {
+    # The loopback health check must not use the Windows system proxy.
+    $response = $null
+    $reader = $null
+    try {
+        $request = [Net.HttpWebRequest]::Create($TagsUri)
+        $request.Proxy = $null
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = 10000
+        $request.ReadWriteTimeout = 10000
+        $response = $request.GetResponse()
+        if ([int]$response.StatusCode -ne 200) { throw 'Unexpected HTTP status.' }
+        $reader = New-Object IO.StreamReader($response.GetResponseStream())
+        $models = $reader.ReadToEnd() | ConvertFrom-Json
+        if ($null -eq $models -or $models.PSObject.Properties.Name -notcontains 'models') {
+            throw 'Invalid Ollama tags response.'
+        }
+    } catch {
+        throw ('Ollama local API check failed: ' + $_.Exception.Message +
+            '. Start Ollama and check ollama list; then retry. No model was downloaded.')
+    } finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+        if ($null -ne $response) { $response.Dispose() }
+    }
+    if (-not @($models.models | Where-Object { $_.name -ceq $ModelName }).Count) {
+        throw "Ollama model unavailable: $ModelName. Check ollama list."
+    }
+}
 try {
     if (-not (Test-Path -LiteralPath $receipt -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $data 'applypilot.db') -PathType Leaf)) {
@@ -24,10 +52,7 @@ try {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-Path -LiteralPath $bootstrap -PathType Leaf)) {
         throw 'Installed runtime incomplete. Do not delete data; inspect the installation.'
     }
-    $models = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10
-    if (-not @($models.models | Where-Object { $_.name -ceq $settings.model }).Count) {
-        throw 'Configured local fallback unavailable. Start Ollama and check ollama list.'
-    }
+    Assert-OllamaModel $settings.model
     Set-Location -LiteralPath $root
     $env:APPLYPILOT_DIR = $data
     $env:JOBGETTER_ROUTING = '1'
