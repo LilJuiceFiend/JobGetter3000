@@ -293,6 +293,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
                 router=None
                 try:
                     router=make_router()
+                    import httpx
+                    router.http.timeout=httpx.Timeout(180,connect=5)
                     router.stop_requested=stop_requested
                     log.info("Preparing tailored documents: %s",str(job.get("title") or "")[:120])
                     bid,manifest=generate(root,job,approval,career_data,renderer,router,request or "")
@@ -300,6 +302,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
                 except Exception as exc:
                     stats["creative_failed"]+=1
                     log.warning("Tailoring fell back (%s)",type(exc).__name__)
+                    if stop_requested():
+                        break
                     if existing:
                         stats["failed"]+=1
                         material_requests.clear(conn,job)
