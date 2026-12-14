@@ -17,7 +17,7 @@ function link(url,label){try{const u=new URL(url);if(u.protocol==="https:"&&!u.u
 function notice(text,error=false){$("notice").textContent=text||"";$("notice").classList.toggle("error",error);}
 async function api(path,body){const options={headers:{"X-JobGetter-Session":token},cache:"no-store"};if(body!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(body);}
  const res=await fetch("/api/"+path,options);if(!res.ok){let msg="Request failed ("+res.status+")";try{const e=await res.json();msg=e.error||msg;}catch{}throw Error(msg);}return res.json();}
-async function act(path,body={}){try{lastResult=null;await api(path,body);await poll();}catch(e){notice(e.message,true);}}
+async function act(path,body={}){try{lastResult=null;await api(path,body);await poll();return true;}catch(e){notice(e.message,true);return false;}}
 function table(parent,heads,rows){parent.replaceChildren();if(!rows.length){empty(parent,"No records yet.");return;}const wrap=el("div",null,"scroll-table"),t=el("table"),head=el("thead"),hr=el("tr"),tb=el("tbody");for(const h of heads)hr.append(el("th",h));head.append(hr);t.append(head);for(const row of rows){const tr=el("tr");for(const x of row){const td=el("td");td.append(x instanceof Node?x:document.createTextNode(String(x??"")));tr.append(td);}tb.append(tr);}t.append(tb);wrap.append(t);parent.append(wrap);}
 function metric(label,value){const n=el("div",null,"metric");n.append(el("span",label),el("strong",value??0));return n;}
 function setPage(page){for(const node of document.querySelectorAll(".page"))node.hidden=node.id!==page;for(const nav of document.querySelectorAll(".nav"))nav.classList.toggle("active",nav.dataset.page===page);$("page-title").textContent=labels[page];$("subtitle").textContent={overview:"Your daily search, organized.",queue:"Review the highest-fit jobs and decide what happens next.",history:"Track verified, manual and uncertain outcomes.",sources:"See what your search actually reached.",settings:"Control your daily workload and approved inputs."}[page];if(page==="settings"&&!revision)loadSettings();}
@@ -49,8 +49,7 @@ async function duplicateSearch(){
    panel.append(el("h3",j.title||"Untitled"),el("p",[j.site,j.location,j.applied_at?"Already applied":j.has_description?"Full description available":"Incomplete description"].filter(Boolean).join(" · ")),
     link(j.application_url||j.url,"Open original posting"),
     button("Keep this posting",async()=>{if(!confirm("These are the same requisition? Keep this posting and hide the duplicate."))return;
-      await act("duplicate",{url:original.url,target:j.url,posting_hash:original.posting_hash,target_hash:j.posting_hash,confirmed:true});
-      $("duplicate-dialog").close();duplicateJob=null;
+      if(await act("duplicate",{url:original.url,target:j.url,posting_hash:original.posting_hash,target_hash:j.posting_hash,confirmed:true})){$("duplicate-dialog").close();duplicateJob=null;}
     },"primary","review"));
    results.append(panel);
   }
