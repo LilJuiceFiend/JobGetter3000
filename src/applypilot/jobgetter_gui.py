@@ -192,6 +192,16 @@ def create_app(token,port,controller=None):
             return {"status":"saved","prepare_approved":body["decision"]=="approve" and bool(workflow.job_for(conn,body["url"]).get("full_description"))}
         return ctl.short_action("decision",action) or {"status":"started"}
 
+    @app.post("/api/dice-details")
+    def dice_details_request(body:dict):
+        from applypilot.discovery import dice_details
+        if body.get("confirmed") is not True or not isinstance(body.get("url"),str) or len(body["url"])>4000:
+            raise ValueError("Select a specific Dice posting")
+        def action(conn):
+            dice_details.request(conn,body["url"],body.get("posting_hash"))
+            return {"status":"dice_details_queued"}
+        return ctl.short_action("dice_details",action) or {"status":"started"}
+
     @app.post("/api/description")
     def description(body:dict):
         text=body.get("description")
