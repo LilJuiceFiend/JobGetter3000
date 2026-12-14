@@ -369,6 +369,61 @@ def create_app(token,port,controller=None):
         ctl.short_action("source",action)
         return {"status":"started"}
 
+    @app.post("/api/availability")
+    def availability_write(body:dict):
+        from applypilot import availability
+        if body.get("confirmed") is not True or body.get("action") not in ("close","reopen"):
+            raise ValueError("Confirm availability")
+        def action(conn):
+            availability.set_closed(conn,body["url"],body.get("posting_hash"),restore=body["action"]=="reopen")
+            return {"status":"posting_reopened" if body["action"]=="reopen" else "posting_closed"}
+        return ctl.short_action("availability",action) or {"status":"started"}
+
+    @app.post("/api/regenerate")
+    def regenerate(body:dict):
+        from applypilot import material_requests,availability
+        from applypilot.materials import posting_hash
+        if body.get("confirmed") is not True:
+            raise ValueError("Confirm document regeneration")
+        def action(conn):
+            workflow.setup(conn)
+            review.initialize(conn)
+            job=workflow.job_for(conn,body["url"])
+            if availability.closed(conn,job) or posting_hash(job)!=body.get("posting_hash") or ledger.find_conflict(conn,job):
+                raise ValueError("Job closed, changed or protected")
+            if not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","closed"):
+                raise ValueError("Posting is not eligible")
+            guidance=body.get("guidance","")
+            if not isinstance(guidance,str) or len(guidance)>1000:
+                raise ValueError("Invalid guidance")
+            review.decide(conn,job["url"],"approve",expected_hash=posting_hash(job))
+            material_requests.request(conn,job,guidance)
+            return {"status":"regeneration_queued","prepare_approved":True}
+        return ctl.short_action("regenerate",action) or {"status":"started"}
+
+    @app.post("/api/material-folder")
+    def material_folder(body:dict):
+        from applypilot.database import get_connection
+        from applypilot.materials import latest_valid,root_path
+        from pathlib import Path
+        import os
+        conn=get_connection()
+        job=workflow.job_for(conn,body["url"])
+        bundle=latest_valid(conn,root_path(),job)
+        if not bundle or bundle["bundle_id"]!=body.get("bundle_id"):
+            raise ValueError("Documents changed; reopen job details")
+        expected=(Path(root_path())/"bundles"/bundle["bundle_id"]).resolve(strict=True)
+        parent=(Path(root_path())/"bundles").resolve(strict=True)
+        if expected.parent!=parent or expected.name!=bundle["bundle_id"]:
+            raise ValueError("Invalid material folder")
+        for path in bundle["paths"].values():
+            if path.resolve(strict=True).parent!=expected:
+                raise ValueError("Unexpected material path")
+        if os.name=="nt":
+            os.startfile(str(expected))
+            return {"status":"opened","path":str(expected)}
+        return {"status":"path_only","path":str(expected)}
+
     @app.post("/api/job-detail")
     def job_detail(body:dict):
         # Read-only request; use independent connection and do not create
@@ -383,6 +438,11 @@ def create_app(token,port,controller=None):
                 result["bundle_id"]=bundle["bundle_id"]
                 result["available_files"]=[name for name in ("resume.pdf","cover.pdf","cover.txt") if name in bundle["paths"]]
                 result["material_mode"]=bundle["manifest"]["mode"]
+                if bundle["manifest"]["version"]==3:
+                    from applypilot.creative_materials import evidence_for
+                    from applypilot.materials_claims import load_approval
+                    _,original,_,_=load_approval(root_path())
+                    result["provenance"]={"plan":bundle["manifest"]["plan"],"evidence":evidence_for(original,bundle["manifest"]["career_facts"])[1]}
                 result["resume"]=bundle["paths"]["resume.txt"].read_text(encoding="utf-8")
                 result["cover"]=bundle["paths"]["cover.txt"].read_text(encoding="utf-8")
         except Exception:
