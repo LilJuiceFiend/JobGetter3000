@@ -265,6 +265,15 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
         try:
             bid, manifest = build_bundle(root, job, approval, renderer)
             verify_bundle(root, job, bid, approval)
+            # Recheck after rendering under a short write transaction. A local
+            # rejection or changed posting must not publish stale materials.
+            conn.execute("BEGIN IMMEDIATE")
+            current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
+            if not current or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
+                conn.rollback()
+                stats["failed"]+=1
+                progress()
+                continue
             conn.execute("""INSERT OR IGNORE INTO jobgetter_materials
                 (job_url,bundle_id,approval_id,posting_sha256,mode,created_at) VALUES(?,?,?,?,?,?)""",
                 (job["url"], bid, approval[0], posting_hash(job), manifest["mode"],
