@@ -50,7 +50,7 @@ def parse_batch(text, count):
     return [by_id[i] for i in range(count)]
 
 
-def score_batch(router, resume, summary, jobs, policy=None):
+def score_batch(router, resume, summary, jobs, policy=None, career_data=None):
     if not 1 <= len(jobs) <= BATCH_SIZE:
         raise ValueError("Batch size outside supported range")
     if policy is not None:
@@ -60,15 +60,22 @@ def score_batch(router, resume, summary, jobs, policy=None):
     else:
         build = messages
         validate = lambda text: parse_batch(text, len(jobs))
-    local = build(resume, jobs)
-    cloud = build(summary, jobs) if summary else None
+    facts=[]
+    if career_data:
+        from applypilot.career import relevant
+        facts=relevant(career_data,jobs)
+    candidate={"original_resume":resume,"career_facts":facts} if facts else resume
+    local = build(candidate, jobs)
+    cloud = build(summary, jobs) if summary and not (career_data and career_data["local_only"]) else None
     results, model = router.complete("score", local, cloud, validate, max_tokens=4096 if policy is not None else 2048)
     for result in results:
         result["model"] = model
+        if career_data and getattr(router,"last_route",None)=="local" and facts:
+            result["reasoning"] += "\nCareer context: "+", ".join(f"{f['id']}@{f['revision']}" for f in facts)+" (supplied, not proof of use)"
     return results
 
 
-def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lambda:False):
+def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lambda:False, career_data=None):
     """Yield (jobs, results), split a failed batch once into singles.
     A failed singleton is explicitly unscored and never silently assigned zero.
     """
@@ -79,7 +86,7 @@ def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lam
         log.info("Evaluating jobs %d-%d of %d: %s", start+1, start+len(batch), len(jobs),
                  "; ".join(str(j.get("title") or "Untitled")[:80] for j in batch))
         try:
-            yield batch, score_batch(router, resume, summary, batch, policy)
+            yield batch, score_batch(router, resume, summary, batch, policy, career_data=career_data) if career_data else score_batch(router, resume, summary, batch, policy)
         except Exception as exc:
             if stop_requested():
                 yield batch, [None]*len(batch)
@@ -93,7 +100,7 @@ def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lam
                     return
                 log.info("Retrying job: %s", str(job.get("title") or "Untitled")[:120])
                 try:
-                    yield [job], score_batch(router, resume, summary, [job], policy)
+                    yield [job], score_batch(router, resume, summary, [job], policy, career_data=career_data) if career_data else score_batch(router, resume, summary, [job], policy)
                 except Exception as single_exc:
                     log.warning("Single score failed (%s)", type(single_exc).__name__)
                     yield [job], [None]
