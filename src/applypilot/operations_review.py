@@ -20,6 +20,8 @@ def initialize(conn):
         job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, bundle_id TEXT NOT NULL,
         approved_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256,bundle_id))""")
     duplicates.initialize(conn)
+    from applypilot.scoring.review_requests import initialize as initialize_rescores
+    initialize_rescores(conn)
     conn.commit()
 
 
@@ -82,6 +84,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
             "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
+    requests=dict(conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_rescore_requests"))
     model=preferences.load(conn)
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
     ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
@@ -132,7 +135,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
-                           "posting_hash":posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
+                           "posting_hash":posting_hash(job),"rescore_pending":requests.get(job["url"])==posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
     incomplete=[]
