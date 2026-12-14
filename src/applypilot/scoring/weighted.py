@@ -17,7 +17,7 @@ not proof of absence. Years short of a requirement are not a universal hard gate
 Return JSON array only, one row per supplied id, with exactly these keys:
 {"id":0,"technical":8,"transferable":7,"seniority":7,
 "keywords":["verified matching skill"],"gaps":["requirement not evidenced"],
-"reasoning":"brief grounded explanation"}"""
+"reasoning":"two or three short, complete sentences explaining fit and whether applying is worthwhile"}"""
 
 
 def messages(candidate, jobs):
@@ -46,6 +46,9 @@ def parse_weighted(text, jobs, policy):
                 raise ValueError("Invalid keyword or gap list")
         if not isinstance(row["reasoning"], str) or not row["reasoning"].strip():
             raise ValueError("Missing reasoning")
+        explanation=row["reasoning"].strip()
+        if len(explanation)>1200 or not explanation.endswith((".","!","?")):
+            raise ValueError("Assessment must end with a complete sentence")
         decision = assess(jobs[i], policy)
         dimensions = {key: row[key] for key in ("technical", "transferable", "seniority")}
         dimensions.update(salary=decision["salary"], location=decision["location"])
@@ -58,6 +61,6 @@ def parse_weighted(text, jobs, policy):
         results[i] = {"score": score, "weighted_fit": precise, "components": dimensions,
                       "state": decision["state"], "flags": decision["reasons"], "gaps": row["gaps"],
                       "keywords": ", ".join(row["keywords"]),
-                      "reasoning": row["reasoning"] + "\nComponents: " + json.dumps(dimensions)
+                      "reasoning": explanation + "\nComponents: " + json.dumps(dimensions)
                       + "\nGaps: " + json.dumps(row["gaps"]) + "\nFlags: " + json.dumps(decision["reasons"])}
     return [results[i] for i in range(len(jobs))]
