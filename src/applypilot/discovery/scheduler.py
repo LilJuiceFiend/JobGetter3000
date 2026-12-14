@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
     opts = cfg.get("jobgetter", {})
     registry.seed(conn, cfg)
+    from applypilot.discovery.expansion import authorized
     approved = opts.get("approved_ats", [])
     disabled = set(opts.get("disabled_ats") or [])
     if opts.get("workday", True) is False:
@@ -43,7 +44,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time):
                                     headers={"Accept": "application/json", "User-Agent": "JobGetter3000/0.3 (personal job discovery)"})
     policy = load_policy()
     broad = registry.due(conn, len(board_names), now=started, board_names=board_names)
-    employers = registry.due(conn, max_employers, approved, started, disabled=disabled) if opts.get("direct_feeds", True) else []
+    employers = registry.due(conn, max_employers, approved, started, disabled=disabled, authorized=authorized(cfg)) if opts.get("direct_feeds", True) else []
     # Alternate broad boards with employers. Every source has independent
     # persistence and a request cap; no repeated retry loops.
     tasks = []
