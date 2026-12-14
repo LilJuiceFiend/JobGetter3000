@@ -74,6 +74,8 @@ def score_batches(router, resume, summary, jobs, policy=None):
     """
     for start in range(0, len(jobs), BATCH_SIZE):
         batch = jobs[start:start + BATCH_SIZE]
+        log.info("Evaluating jobs %d-%d of %d: %s", start+1, start+len(batch), len(jobs),
+                 "; ".join(str(j.get("title") or "Untitled")[:80] for j in batch))
         try:
             yield batch, score_batch(router, resume, summary, batch, policy)
         except Exception as exc:
@@ -82,6 +84,7 @@ def score_batches(router, resume, summary, jobs, policy=None):
                 yield batch, [None]
                 continue
             for job in batch:
+                log.info("Retrying job: %s", str(job.get("title") or "Untitled")[:120])
                 try:
                     yield [job], score_batch(router, resume, summary, [job], policy)
                 except Exception as single_exc:
