@@ -162,6 +162,7 @@ class Router:
                         continue
                     remaining.remove(model)
                     try:
+                        log.info("Scoring/provider request: %s", model)
                         return validate(self._request(GOOGLE, model, key, cloud_messages, max_tokens)), model
                     except httpx.HTTPStatusError as exc:
                         status = exc.response.status_code
@@ -171,6 +172,8 @@ class Router:
                             except ValueError:
                                 delay = 60
                             self.quota.defer(model, delay)
+                        elif 500 <= status <= 599:
+                            self.quota.defer(model, 120)
                         log.warning("Cloud model %s unavailable (HTTP %s)", model, status)
                         if status in (401, 403):
                             remaining.clear()
@@ -187,6 +190,7 @@ class Router:
         messages = [dict(m) for m in local_messages]
         if messages and messages[-1]["role"] == "user":
             messages[-1]["content"] = "/no_think\n" + messages[-1]["content"]
+        log.info("Local model request: %s", model)
         return validate(self._request(url, model, local_key, messages, max_tokens)), model
 
 
