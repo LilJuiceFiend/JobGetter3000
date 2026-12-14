@@ -91,7 +91,7 @@ function regenerate(j){
 async function openMaterialFolder(d){
  try{const result=await api("material-folder",{url:d.url,bundle_id:d.bundle_id});
  notice(result.status==="opened"?"Opened application folder: "+result.path:"Application folder: "+result.path);
- if(result.status==="path_only"&&navigator.clipboard)await navigator.clipboard.writeText(result.path);
+
  }catch(e){notice(e.message,true);}
 }
 function materialModeLabel(mode){
@@ -128,12 +128,6 @@ function renderHistory(){if(!snapshot)return;const term=$("history-search").valu
  const rows=[...(snapshot.history||[]).map(x=>({title:x.title||x.job_url,url:x.job_url,state:x.state,at:x.updated_at,evidence:x.evidence})),...(snapshot.legacy||[]).map(x=>({title:x.title||x.url,url:x.url,state:"legacy applied",at:x.applied_at,evidence:x.verification_confidence}))];
  table($("history-list"),["Posting","State","Updated","Evidence"],rows.filter(x=>[x.title,x.state,x.evidence].join(" ").toLowerCase().includes(term)).map(x=>[link(x.url,x.title),nice(x.state),x.at,x.evidence||"Not recorded"]));
 }
-function materialFilename(d,name){
- const clean=String(d.title||"Job").replace(/[^a-zA-Z0-9 _-]/g," ").trim().replace(/\s+/g,"-").slice(0,75)||"Job";
- const id=String(d.bundle_id||"").replace(/[^a-zA-Z0-9]/g,"").slice(0,12);
- return clean+"-"+id+"-"+name;
-}
-async function downloadMaterial(d,name){try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");const u=URL.createObjectURL(await res.blob()),a=el("a");a.href=u;a.download=materialFilename(d,name);a.click();setTimeout(()=>URL.revokeObjectURL(u),30000);}catch(e){notice(e.message,true);}}
 async function copyCover(d){try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name:"cover.txt"}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");await navigator.clipboard.writeText(await res.text());notice("Cover letter copied.");}catch(e){notice(e.message,true);}}
 async function details(url){try{const d=await api("job-detail",{url});const actions=$("detail-actions");actions.replaceChildren();if(d.bundle_id)actions.append(button("Open application folder",()=>openMaterialFolder(d),"primary",true));if(d.cover)actions.append(button("Copy cover letter",async()=>{try{const res=await fetch("/api/material-file",{method:"POST",headers:{"X-JobGetter-Session":token,"Content-Type":"application/json"},body:JSON.stringify({url:d.url,bundle_id:d.bundle_id,name:"cover.txt"}),cache:"no-store"});if(!res.ok)throw Error("Materials changed or unavailable; reopen details.");await navigator.clipboard.writeText(await res.text());notice("Cover letter copied.");}catch(e){notice(e.message,true);}},"secondary",true));const job=(snapshot?.report?.review?.jobs||[]).find(j=>j.url===d.url);
  if(job?.state==="documents_review"&&d.bundle_id===job.bundle_id)actions.append(button("Approve documents",()=>{if(confirm("I reviewed the exact resume and cover letter and approve their use.")){ $("details").close();act("document-approval",{url:d.url,posting_hash:job.posting_hash,bundle_id:d.bundle_id,confirmed:true});}},"primary","review"));
