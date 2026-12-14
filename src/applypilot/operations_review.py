@@ -79,6 +79,9 @@ def documents_approved(conn,job,bundle):
 def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     workflow.setup(conn)
     initialize(conn)
+    from applypilot.discovery import dice_details
+    dice_details.initialize(conn)
+    conn.commit()
     material_root=material_root or root_path()
     answer_root=answer_root or workflow.application_root()
     try:
@@ -146,6 +149,8 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')"""
     incomplete=[]
     missing_count=0
+    dice_counts={"available":0,"queued":0,"failed":0}
+    dice_sample=[]
     for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
         job=dict(row)
         if availability.closed(conn,job):
@@ -155,14 +160,21 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
             continue
         missing_count+=1
+        item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description")},
+              "posting_hash":posting_hash(job),"approved":approved(conn,job)}
+        if dice_details.guid_for(job) and dice_details.eligible(conn,job):
+            status=dice_details.state(conn,job) or "available"
+            item["dice_details"]=status
+            dice_counts[status]+=1
+            if len(dice_sample)<min(100,limit):
+                dice_sample.append(item)
         if len(incomplete)<min(20,limit):
-            incomplete.append({**{k:job.get(k) for k in ("url","application_url","title","site","location","description")},
-                               "posting_hash":posting_hash(job),"approved":approved(conn,job)})
+            incomplete.append(item)
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
     return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
-            "incomplete_count":missing_count,"incomplete_sample":incomplete,
+            "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
 
