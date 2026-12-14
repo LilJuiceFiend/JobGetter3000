@@ -131,3 +131,30 @@ def test_closed_is_not_rejection_and_can_reopen(db,approved):
     triage(db,Policy())
     assert not availability.closed(db,get_job(db,job["url"]))
     assert operations_review.queue(db,1,60,approved[0])["shown"]==1
+
+
+def test_folder_handoff_only_exact_current_bundle(db,approved,monkeypatch):
+    import os
+    from fastapi.testclient import TestClient
+    from applypilot import database,jobgetter_gui as gui
+    from applypilot.gui_controller import Controller
+    from test_jobgetter_gui import TOKEN,PORT,ORIGIN,HEADERS
+    insert(db)
+    job=get_job(db,POST["url"])
+    root=approved[0]
+    assert materials.run_materials(1,1,db,root,make_pdf)["approved"]==1
+    bundle=materials.latest_valid(db,root,job)
+    path=db.execute("PRAGMA database_list").fetchone()[2]
+    real=database.get_connection
+    monkeypatch.setattr(database,"get_connection",lambda:real(path))
+    monkeypatch.setattr(materials,"root_path",lambda:root)
+    opened=[]
+    monkeypatch.setattr(os,"startfile",lambda p:opened.append(p),raising=False)
+    body={"url":job["url"],"bundle_id":bundle["bundle_id"]}
+    with TestClient(gui.create_app(TOKEN,PORT,Controller()),base_url=ORIGIN) as client:
+        assert client.post("/api/material-folder",json=body).status_code==401
+        assert client.post("/api/material-folder",json={**body,"bundle_id":"../"},headers=HEADERS).status_code==400
+        assert opened==[]
+        result=client.post("/api/material-folder",json=body,headers=HEADERS)
+        assert result.status_code==200 and result.json()["status"]=="opened"
+        assert opened==[str(bundle["paths"]["resume.pdf"].parent.resolve())]
