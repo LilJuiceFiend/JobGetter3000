@@ -55,7 +55,7 @@ def test_weighted_math_and_schema():
     assert weighted_score(8, 6, 7, 10, 10) == (8, 7.85)
     job = {"title": "Developer", "location": "Remote US", "salary": "$120k-$150k"}
     row = {"id": 0, "technical": 8, "transferable": 6, "seniority": 7,
-           "keywords": ["C#"], "gaps": ["experience not evidenced"], "reasoning": "Strong"}
+           "keywords": ["C#"], "gaps": ["experience not evidenced"], "reasoning": "Strong match."}
     result = parse_weighted(json.dumps([row]), [job], P)[0]
     assert result["score"] == 8 and result["components"]["salary"] == 10
     row["technical"] = True
