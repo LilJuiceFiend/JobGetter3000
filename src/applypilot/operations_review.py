@@ -161,7 +161,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
-    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":availability.records(conn),
+    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,
             "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
