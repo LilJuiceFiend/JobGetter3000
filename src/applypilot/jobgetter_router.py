@@ -122,6 +122,7 @@ class Router:
         self.stop_requested = lambda:False
         self.http = httpx.Client(timeout=60, transport=transport, trust_env=False)
         self.attempts = []
+        self.last_route = None
 
     def close(self):
         self.http.close()
@@ -142,6 +143,7 @@ class Router:
 
     def complete(self, task, local_messages, cloud_messages, validate, max_tokens=2048):
         """Validate every response before accepting it. Never send local_messages to cloud."""
+        self.last_route = None
         if self.stop_requested():
             raise InterruptedError("Stop requested")
         if task not in ROUTES:
@@ -168,7 +170,9 @@ class Router:
                     remaining.remove(model)
                     try:
                         log.info("Scoring/provider request: %s", model)
-                        return validate(self._request(GOOGLE, model, key, cloud_messages, max_tokens)), model
+                        result=validate(self._request(GOOGLE, model, key, cloud_messages, max_tokens))
+                        self.last_route="cloud"
+                        return result,model
                     except httpx.HTTPStatusError as exc:
                         status = exc.response.status_code
                         if status == 429:
@@ -200,7 +204,9 @@ class Router:
         if messages and messages[-1]["role"] == "user":
             messages[-1]["content"] = "/no_think\n" + messages[-1]["content"]
         log.info("Local model request: %s", model)
-        return validate(self._request(url, model, local_key, messages, max_tokens)), model
+        result=validate(self._request(url, model, local_key, messages, max_tokens))
+        self.last_route="local"
+        return result,model
 
 
 def make_router():
