@@ -5,7 +5,6 @@ Only the current approved revision is usable as evidence. The original resume
 and existing material bundles are never rewritten by this module.
 """
 import json
-import re
 from datetime import datetime, timezone
 from uuid import uuid4
 from applypilot.materials_claims import canonical, sha, words, draft_claims, load_approval
@@ -128,7 +127,7 @@ def import_resume(conn,root):
         added=0
         for group in claims["groups"]:
             for claim in group["claims"]:
-                key=(aid,claim["line"])
+                key=(aid,claim["line"]+1)
                 statement=claim["text"].strip()
                 if key in seen or statement in statements or len(statement)>FIELDS["statement"]:
                     continue
