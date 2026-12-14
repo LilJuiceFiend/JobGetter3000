@@ -69,6 +69,7 @@ function assessmentText(raw){
  const keywords=lines[1]||"";
  const summary=[],sections=[];
  for(const l of lines.slice(2)){
+   if(l.startsWith("Career context: ")){sections.push("CAREER CONTEXT SUPPLIED\n"+l.slice("Career context: ".length));continue;}
    const match=l.match(/^(Components|Gaps|Flags): (.*)$/);
    if(!match){summary.push(l);continue;}
    try{
