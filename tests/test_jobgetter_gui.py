@@ -263,7 +263,7 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 target.get_by_role("button",name="View job & documents").click()
                 page.locator("#details").wait_for()
                 with page.expect_response(lambda response: response.url.endswith("/api/material-folder")) as info:
-                    page.get_by_role("button",name="Open application folder").click()
+                    page.locator("#detail-actions").get_by_role("button",name="Open application folder",exact=True).click()
                 response=info.value
                 assert response.ok
                 assert (Path(response.json()["path"])/"resume.pdf").read_bytes()==pdf.read_bytes()
