@@ -38,8 +38,9 @@ def job_for(conn, url):
 
 
 def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
-    if job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
-        raise ValueError("Job has protected application status")
+    from applypilot.availability import closed
+    if closed(conn,job) or job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
+        raise ValueError("Job closed or has protected application status")
     if (job.get("fit_score") or 0)<min_score or job.get("jobgetter_state") in ("reject","duplicate"):
         raise ValueError("Job below threshold or filtered")
     if not job.get("full_description"):
@@ -54,6 +55,8 @@ def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
     bundle=latest_valid(conn,material_root,job)
     if not bundle:
         raise ValueError("No current source-verified material bundle")
+    if bundle["manifest"]["version"]==3:
+        raise ValueError("Creative documents require manual application")
     return route,bundle,policy
 
 

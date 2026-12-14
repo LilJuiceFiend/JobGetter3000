@@ -18,7 +18,7 @@ def request(conn,url,expected):
     workflow.setup(conn)
     initialize(conn)
     job=workflow.job_for(conn,url)
-    if expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected") or ledger.find_conflict(conn,job):
+    if expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed") or ledger.find_conflict(conn,job):
         raise ValueError("Posting changed or protected")
     conn.execute("INSERT INTO jobgetter_rescore_requests VALUES(?,?,?) ON CONFLICT(job_url) DO UPDATE SET posting_sha256=excluded.posting_sha256,requested_at=excluded.requested_at",
                  (url,expected,datetime.now(timezone.utc).isoformat()))
@@ -27,7 +27,7 @@ def request(conn,url,expected):
 def pending(conn,limit):
     initialize(conn)
     rows=conn.execute("""SELECT j.*,r.posting_sha256 AS requested_hash FROM jobgetter_rescore_requests r
-        JOIN jobs j ON j.url=r.job_url WHERE COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected')
+        JOIN jobs j ON j.url=r.job_url WHERE COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')
         AND j.applied_at IS NULL AND COALESCE(j.apply_status,'') NOT IN ('applied','in_progress','submitted','uncertain')
         AND COALESCE(j.full_description,'')<>'' ORDER BY r.requested_at""")
     jobs=[]
@@ -47,7 +47,8 @@ def store(conn,job,result,now):
         return False
     current=dict(row)
     digest=posting_hash(job)
-    if posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
+    from applypilot.availability import closed
+    if closed(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
         return False
     if current.get("fit_score") is not None:
         conn.execute("INSERT INTO jobgetter_score_history(job_url,posting_sha256,fit_score,score_reasoning,scored_at,archived_at) VALUES(?,?,?,?,?,?)",

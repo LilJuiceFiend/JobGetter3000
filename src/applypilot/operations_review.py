@@ -9,7 +9,7 @@ from applypilot.apply.safe_routes import https_parts,route_for
 from applypilot.materials import eligible_jobs,latest_valid,posting_hash,root_path
 from applypilot.materials_claims import atomic_write
 from applypilot.operations_budget import stamp,day
-from applypilot import preferences, duplicates
+from applypilot import preferences, duplicates, availability, material_requests
 
 
 def initialize(conn):
@@ -20,6 +20,8 @@ def initialize(conn):
         job_url TEXT NOT NULL, posting_sha256 TEXT NOT NULL, bundle_id TEXT NOT NULL,
         approved_at TEXT NOT NULL, PRIMARY KEY(job_url,posting_sha256,bundle_id))""")
     duplicates.initialize(conn)
+    availability.initialize(conn)
+    material_requests.initialize(conn)
     from applypilot.scoring.review_requests import initialize as initialize_rescores
     initialize_rescores(conn)
     conn.commit()
@@ -30,6 +32,8 @@ def decide(conn,url,decision,until=None,expected_hash=None):
     job=workflow.job_for(conn,url)
     if expected_hash is not None and posting_hash(job)!=expected_hash:
         raise ValueError("Posting changed; review again")
+    if decision=="approve" and availability.closed(conn,job):
+        raise ValueError("Posting is closed")
     if decision=="approve" and expected_hash!=posting_hash(job):
         raise ValueError("Approval requires the current posting hash")
     if decision not in ("dismiss","defer","restore","approve"):
@@ -56,7 +60,7 @@ def approve_documents(conn,url,expected_hash,bundle_id,material_root=None):
     workflow.setup(conn)
     initialize(conn)
     job=workflow.job_for(conn,url)
-    if posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
+    if availability.closed(conn,job) or posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
         raise ValueError("Job approval changed")
     bundle=latest_valid(conn,material_root or root_path(),job)
     if not bundle or bundle["bundle_id"]!=bundle_id:
@@ -135,13 +139,17 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
+                           "material_mode":bundle["manifest"]["mode"] if bundle else None,
+                           "regeneration_pending":material_requests.pending(conn,job) is not None,
                            "posting_hash":posting_hash(job),"rescore_pending":requests.get(job["url"])==posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
-        AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected')"""
+        AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')"""
     incomplete=[]
     missing_count=0
     for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
         job=dict(row)
+        if availability.closed(conn,job):
+            continue
         decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                               (job["url"],posting_hash(job))).fetchone()
         if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
@@ -153,7 +161,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
-    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,
+    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,
             "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 

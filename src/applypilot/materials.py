@@ -157,10 +157,11 @@ def verify_bundle(root, job, bundle_id, approval=None):
     """
     if not isinstance(bundle_id, str) or not re.fullmatch(r"[0-9a-f]{64}", bundle_id):
         raise ValueError("Invalid bundle identity")
-    aid, original, pdf, library = approval or load_approval(root)
+    approval=approval or load_approval(root)
+    aid, original, pdf, library = approval
     directory = Path(root) / "bundles" / bundle_id
     manifest = read_json(directory / "manifest.json")
-    if (sha(canonical(manifest)) != bundle_id or manifest["version"] != VERSION
+    if (sha(canonical(manifest)) != bundle_id or manifest["version"] not in (VERSION,3)
             or manifest["approval_id"] != aid or manifest["job_url"] != job["url"]
             or manifest["posting_sha256"] != posting_hash(job)):
         raise ValueError("Stale or altered material manifest")
@@ -173,6 +174,9 @@ def verify_bundle(root, job, bundle_id, approval=None):
         if not path.is_file() or sha(path.read_bytes()) != digest:
             raise ValueError("Material file missing or altered")
         paths[name] = path
+    if manifest["version"]==3:
+        from applypilot.creative_materials import verify
+        return verify(root,job,bundle_id,approval,manifest,paths)
     # Independently reconstruct expected wording, not just self-reported hashes.
     candidate, order = select(original, library, job)
     letter, ids = cover_text(job, library)
@@ -202,12 +206,15 @@ def eligible_jobs(conn, min_score=8, manual_approval=None):
     # Old prepared files are not approval. Re-evaluate state without discarding
     # legacy history; applied, in-progress, and duplicate jobs remain excluded.
     from applypilot.jobgetter_policy import assess, load_policy, identity_keys
+    from applypilot.availability import closed
     policy = load_policy()
     rows = [dict(row) for row in conn.execute("""SELECT * FROM jobs ORDER BY
         CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0 ELSE 1 END,
         fit_score DESC, discovered_at, url""")]
     seen = set()
     for job in rows:
+        if closed(conn,job):
+            continue
         keys = identity_keys(job)
         protected = job.get("applied_at") or job.get("apply_status") in ("applied","in_progress")
         if protected:
@@ -229,10 +236,17 @@ def latest_valid(conn, root, job, approval=None):
         WHERE job_url=? AND approval_id=? AND posting_sha256=?
         ORDER BY created_at DESC,bundle_id DESC LIMIT 1""",
         (job["url"], approval[0], posting_hash(job))).fetchone()
-    return verify_bundle(root, job, row[0], approval) if row else None
+    if not row:
+        return None
+    bundle=verify_bundle(root,job,row[0],approval)
+    if bundle["manifest"]["version"]==3:
+        from applypilot.creative_materials import current_facts
+        if not current_facts(conn,bundle["manifest"]):
+            raise ValueError("Career evidence changed; prepare again")
+    return bundle
 
 
-def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, job_filter=None, manual_approval=None, stop_requested=lambda:False, progress=lambda:None):
+def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, job_filter=None, manual_approval=None, stop_requested=lambda:False, progress=lambda:None, creative=False):
     from applypilot.database import init_db
     conn = conn if conn is not None else init_db()
     root = Path(root) if root is not None else root_path()
@@ -241,6 +255,13 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
     started = time.monotonic()
     stats = {"approved": 0, "failed": 0, "errors": 0, "existing": 0, "fallback": 0}
     attempted = 0
+    career_data=None
+    if creative:
+        from applypilot.career import approved_snapshot
+        career_data=approved_snapshot(conn)
+        from applypilot import material_requests
+        material_requests.initialize(conn)
+        stats["creative"]=stats["creative_failed"]=0
     jobs=eligible_jobs(conn,min_score,manual_approval=manual_approval)
     if job_filter is not None:
         from applypilot import preferences
@@ -253,9 +274,11 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
             continue
         if limit > 0 and attempted >= limit:
             break
+        request=material_requests.pending(conn,job) if creative else None
+        existing=None
         try:
             existing = latest_valid(conn, root, job, approval)
-            if existing:
+            if existing and request is None:
                 stats["existing"] += 1
                 continue
         except (OSError, ValueError, KeyError, TypeError):
@@ -263,13 +286,44 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
             pass
         attempted += 1
         try:
-            bid, manifest = build_bundle(root, job, approval, renderer)
+            bid=manifest=None
+            if creative:
+                from applypilot.creative_materials import generate
+                from applypilot.jobgetter_router import make_router
+                router=None
+                try:
+                    router=make_router()
+                    import httpx
+                    router.http.timeout=httpx.Timeout(180,connect=5)
+                    router.stop_requested=stop_requested
+                    log.info("Preparing tailored documents: %s",str(job.get("title") or "")[:120])
+                    bid,manifest=generate(root,job,approval,career_data,renderer,router,request or "")
+                    stats["creative"]+=1
+                except Exception as exc:
+                    stats["creative_failed"]+=1
+                    log.warning("Tailoring fell back (%s)",type(exc).__name__)
+                    if stop_requested():
+                        break
+                    if existing:
+                        stats["failed"]+=1
+                        material_requests.clear(conn,job)
+                        conn.commit()
+                        progress()
+                        continue
+                finally:
+                    if router is not None:
+                        router.close()
+            if stop_requested():
+                break
+            if bid is None:
+                bid, manifest = build_bundle(root, job, approval, renderer)
             verify_bundle(root, job, bid, approval)
             # Recheck after rendering under a short write transaction. A local
             # rejection or changed posting must not publish stale materials.
             conn.execute("BEGIN IMMEDIATE")
             current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
-            if not current or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
+            from applypilot.availability import closed
+            if not current or closed(conn,dict(current)) or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
                 conn.rollback()
                 stats["failed"]+=1
                 progress()
@@ -278,6 +332,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
                 (job_url,bundle_id,approval_id,posting_sha256,mode,created_at) VALUES(?,?,?,?,?,?)""",
                 (job["url"], bid, approval[0], posting_hash(job), manifest["mode"],
                  datetime.now(timezone.utc).isoformat()))
+            if creative:
+                material_requests.clear(conn,job)
             conn.commit()
             stats["approved"] += 1
             stats["fallback"] += int(manifest["mode"] == "original")

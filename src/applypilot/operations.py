@@ -38,13 +38,14 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         ledger.initialize(conn)
         from applypilot.materials import posting_hash
         def allowed(job):
-            if ledger.find_conflict(conn,job):
+            from applypilot.availability import closed
+            if closed(conn,job) or ledger.find_conflict(conn,job):
                 return False
             row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                              (job["url"],posting_hash(job))).fetchone()
             return bool(row and row["decision"]=="approve")
         r=run_materials(opts["min_score"],n,conn,job_filter=allowed,
-                        manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress)
+                        manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress,creative=True)
         return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
     return {"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 

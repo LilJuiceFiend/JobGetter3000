@@ -262,12 +262,11 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 cards.first.get_by_role("heading",name="C# API Developer").wait_for(timeout=15000)
                 target.get_by_role("button",name="View job & documents").click()
                 page.locator("#details").wait_for()
-                with page.expect_download() as info:
-                    page.get_by_role("button",name="Download resume.pdf").click()
-                download=info.value
-                assert download.suggested_filename.startswith("C-API-Developer-")
-                assert download.suggested_filename.endswith("-resume.pdf")
-                assert Path(download.path()).read_bytes()==pdf.read_bytes()
+                with page.expect_response(lambda response: response.url.endswith("/api/material-folder")) as info:
+                    page.locator("#detail-actions").get_by_role("button",name="Open application folder",exact=True).click()
+                response=info.value
+                assert response.ok
+                assert (Path(response.json()["path"])/"resume.pdf").read_bytes()==pdf.read_bytes()
                 page.locator("#close-detail").click()
                 page.locator("#incomplete").get_by_role("button",name="View job & documents").click()
                 page.locator("#detail-content").get_by_text("Only a source excerpt",exact=False).wait_for()
