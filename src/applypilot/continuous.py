@@ -1,0 +1,90 @@
+"""Opt-in continuous mode in the local GUI process, never a submission daemon."""
+from __future__ import annotations
+import time
+from applypilot import operations, operations_budget as budget
+from applypilot.config import load_search_config
+from applypilot.database import init_db
+
+ORDER=("material_jobs","scoring_jobs","enrichment_jobs","discovery_runs")
+CAPS={"material_jobs":3,"scoring_jobs":20,"enrichment_jobs":10,"discovery_runs":1}
+IDLE=120
+ERROR=900
+DISCOVERY=300
+MAX_WAIT=300
+
+def run(stop_requested,wait,notify,progress,update=lambda _:None,
+        clock=time.monotonic,config=load_search_config,connection=init_db,run_cycle=operations.run):
+    """Each cycle uses the normal durable budgets and process lock.
+
+    Wait is interruptible by the GUI stop/wake event. Cooldowns are session-local;
+    provider-specific pauses and daily reservations remain durable. No network
+    work is repeated immediately after an error or an empty cycle.
+    """
+    next_due={k:0.0 for k in ORDER}
+    cooling=set()
+    cycles=0
+    totals={k:0 for k in ORDER}
+    day=None
+    while not stop_requested():
+        cfg=config()
+        conn=connection()
+        budget.initialize(conn)
+        today=budget.day()
+        if day!=today:
+            if day is not None:
+                notify("New local calendar day; daily allowances renewed.")
+            day=today
+            next_due={k:0.0 for k in ORDER}
+            cooling.clear()
+        usage=budget.usage(conn,cfg,day)
+        now=clock()
+        ready=[k for k in ORDER if usage[k]["remaining"]>0 and next_due[k]<=now]
+        if not ready:
+            possible=[next_due[k]-now for k in ORDER if usage[k]["remaining"]>0]
+            delay=max(1,min(MAX_WAIT,min(possible) if possible else MAX_WAIT))
+            reason="Waiting for available work" if possible else "Daily budgets exhausted; waiting for the next local day"
+            update({"phase":"waiting","reason":reason,"next_check_seconds":round(delay),"cycles":cycles,"attempts":dict(totals)})
+            notify(reason+" (next check in "+str(round(delay))+"s).")
+            woken=wait(delay)
+            if woken and not stop_requested():
+                # New review decisions may make material work available. Do not
+                # override error backoff, discovery interval or daily limits.
+                for k in ("material_jobs","scoring_jobs","enrichment_jobs"):
+                    if k not in cooling:
+                        next_due[k]=min(next_due[k],clock())
+            continue
+        cycles+=1
+        update({"phase":"working","reason":"Processing bounded work batches","stages":ready,"cycles":cycles,"attempts":dict(totals)})
+        notify("Continuous cycle "+str(cycles)+": "+", ".join(ready))
+        try:
+            report,_=run_cycle(conn=conn,cfg=cfg,notify=notify,stop_requested=stop_requested,
+                               progress=progress,stage_order=ready,stage_caps=CAPS)
+        except Exception as exc:
+            # A lock collision or report failure is not a reason to spin.
+            notify("Continuous cycle deferred: "+type(exc).__name__)
+            for k in ready:
+                next_due[k]=clock()+ERROR
+                cooling.add(k)
+            continue
+        if stop_requested():
+            break
+        for k in ready:
+            result=report["stages"].get(k,{})
+            actual=result.get("actual",0)
+            totals[k]+=actual
+            state=result.get("state")
+            if state in ("failed","partial"):
+                next_due[k]=clock()+ERROR
+                cooling.add(k)
+            else:
+                cooling.discard(k)
+                if k=="discovery_runs":
+                    next_due[k]=clock()+DISCOVERY
+                elif actual==0:
+                    next_due[k]=clock()+IDLE
+                else:
+                    next_due[k]=clock()
+        # Always yield briefly, even for productive cycles.
+        wait(1)
+    update({"phase":"stopped","reason":"Continuous work stopped","cycles":cycles,"attempts":dict(totals)})
+    return {"status":"stopped","cycles":cycles,"attempts":totals}
