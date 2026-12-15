@@ -120,18 +120,19 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
         ensure_columns(conn)
         triage(conn)
 
+    deferred=0
     if rescore:
         query = "SELECT * FROM jobs WHERE full_description IS NOT NULL AND applied_at IS NULL AND tailored_resume_path IS NULL"
         if enabled():
             from applypilot.jobgetter_triage import active_condition
             query += " AND " + active_condition()
-        if limit > 0:
+        if limit > 0 and not enabled():
             query += f" LIMIT {limit}"
         jobs = conn.execute(query).fetchall()
     else:
         if enabled():
             from applypilot.scoring.review_requests import pending
-            requested=pending(conn,limit)
+            requested=pending(conn,0)
             seen={j["url"] for j in requested}
             from applypilot.discovery.quality import rank_pending
             from applypilot.config import load_search_config
@@ -140,14 +141,20 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
             from applypilot.adaptive_feedback import not_dismissed
             normal=rank_pending(not_dismissed(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),conn),load_search_config() or {},load_policy(),load_feedback(conn))
             jobs=requested+[j for j in normal if j["url"] not in seen]
-            if limit>0:
-                jobs=jobs[:limit]
         else:
             jobs = get_jobs_by_stage(conn=conn, stage="pending_score", limit=limit)
 
+    if enabled():
+        from applypilot.scoring.retry import due
+        jobs=[dict(j) for j in jobs]
+        before=len(jobs)
+        jobs=due(conn,jobs)
+        deferred=before-len(jobs)
+        if limit>0:
+            jobs=jobs[:limit]
     if not jobs:
         log.info("No unscored jobs with descriptions found.")
-        return {"scored": 0, "errors": 0, "elapsed": 0.0, "distribution": []}
+        return {"scored": 0, "errors": 0, "elapsed": 0.0, "distribution": [],"retry_deferred":deferred,"cloud_requests":0,"local_requests":0}
 
     # Convert sqlite3.Row to dicts if needed
     if jobs and not isinstance(jobs[0], dict):
@@ -155,7 +162,7 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
         jobs = [dict(zip(columns, row)) for row in jobs]
 
     if enabled():
-        return _run_batched(conn, resume_text, jobs, stop_requested, progress)
+        return {**_run_batched(conn, resume_text, jobs, stop_requested, progress),"retry_deferred":deferred}
 
     log.info("Scoring %d jobs sequentially...", len(jobs))
     t0 = time.time()
@@ -213,6 +220,10 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     from applypilot.scoring.batch import score_batches
     from applypilot.scoring.review_requests import initialize,store
     initialize(conn)
+    from applypilot.scoring import retry
+    from applypilot.materials import posting_hash
+    retry.initialize(conn)
+    conn.commit()
 
     from applypilot.jobgetter_policy import load_policy
     policy = load_policy()
@@ -224,18 +235,22 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     router = make_router()
     router.stop_requested=stop_requested
     t0 = time.time()
-    scored = errors = 0
+    scored = errors = stale = 0
     try:
         for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested, career_data=career_data if career_data["facts"] or career_data["local_only"] else None, feedback=feedback if feedback["examples"] else None):
             now = datetime.now(timezone.utc).isoformat()
             conn.execute("BEGIN IMMEDIATE")
             for job, result in zip(batch, results, strict=True):
                 if result is None:
+                    if not stop_requested():
+                        retry.defer(conn,job,getattr(router,"last_failure_kind","Model assessment failed"))
                     errors += 1
                     continue
                 if store(conn,job,result,now):
+                    retry.clear(conn,job["url"],posting_hash(job))
                     scored += 1
                 else:
+                    stale += 1
                     errors += 1
             conn.commit()
             log.info("Score progress: %d scored, %d deferred of %d (%.1fs elapsed)", scored, errors, len(jobs), time.time()-t0)
@@ -246,4 +261,6 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     distribution = [tuple(row) for row in conn.execute(
         "SELECT fit_score, COUNT(*) FROM jobs WHERE fit_score IS NOT NULL GROUP BY fit_score ORDER BY fit_score DESC"
     )]
-    return {"scored": scored, "errors": errors, "elapsed": elapsed, "distribution": distribution}
+    requests=getattr(router,"request_counts",{})
+    return {"scored": scored, "errors": errors, "stale_results":stale,"elapsed": elapsed, "distribution": distribution,
+            "cloud_requests":requests.get("cloud",0),"local_requests":requests.get("local",0)}
