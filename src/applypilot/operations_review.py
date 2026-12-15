@@ -199,7 +199,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
     return {"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
-            "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
+            "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
 
 def report_html(report):
