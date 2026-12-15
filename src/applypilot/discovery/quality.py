@@ -19,7 +19,7 @@ def signals(job,cfg,policy,now=None):
     now=now or datetime.now(timezone.utc)
     title=set(TOKEN.findall(str(job.get("title") or "").lower()))
     body=set(TOKEN.findall(str(job.get("full_description") or job.get("description") or "").lower()))
-    wanted=terms(cfg)
+    wanted=cfg if isinstance(cfg,set) else terms(cfg)
     title_hits=sorted(wanted&title)
     body_hits=sorted((wanted&body)-set(title_hits))
     age=None
@@ -40,7 +40,8 @@ def signals(job,cfg,policy,now=None):
 
 def rank_pending(jobs,cfg,policy):
     now=datetime.now(timezone.utc)
-    return sorted(jobs,key=lambda j:(-signals(j,cfg,policy,now)["priority"],
+    wanted=terms(cfg)
+    return sorted(jobs,key=lambda j:(-signals(j,wanted,policy,now)["priority"],
                                     -(datetime_key(j.get("discovered_at"))),j["url"]))
 
 def datetime_key(value):
