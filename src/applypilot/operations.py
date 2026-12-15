@@ -72,9 +72,12 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
     coverage["inventory_yield"]=source_yield(conn,opts["min_score"])
     coverage["match_threshold"]=opts["min_score"]
     from applypilot.employment_analytics import report as employment_report
+    from applypilot.scoring.retry import count_deferred
+    activity=budget.scoring_activity(conn,date)
+    activity["retry_deferred"]=count_deferred(conn)
     return {"employment":employment_report(conn),"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
             "stages":stages,"budgets":budget.usage(conn,cfg,date),
-            "scoring_activity":budget.scoring_activity(conn,date),
+            "scoring_activity":activity,
             "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","score_ready","needs_description","excluded_unscored","applied","material_records","legacy_tailored")},
             "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
             "applications":ledger.report(conn),"discovery":coverage,
