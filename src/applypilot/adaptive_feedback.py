@@ -95,7 +95,9 @@ def query_plan(cfg,data,attempt):
     from applypilot.discovery.board_adapters import queries
     from applypilot.preferences import features,RATINGS
     terms=queries(cfg)
-    if not data["examples"] or attempt%3!=0:
+    if not data["examples"]:
+        return cfg,attempt
+    if attempt%3!=0:
         return cfg,max(1,attempt-(attempt//3))
     values=data["model"][1]
     def score(query):
