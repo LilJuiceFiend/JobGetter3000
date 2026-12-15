@@ -115,11 +115,11 @@ def record(conn,job,expected,state,note=""):
     if not row:
         raise ValueError("Posting no longer exists")
     job=dict(row)
-    if expected!=posting_hash(job) or state not in ("started","blocked","interview_requested","employer_rejected"):
+    if expected!=posting_hash(job) or state not in ("started","blocked","interview_requested","employer_rejected","offer_received","employer_response"):
         raise ValueError("Choose a current posting and outcome")
     if not isinstance(note,str) or len(note)>1000:
         raise ValueError("Invalid outcome note")
-    if state in ("interview_requested","employer_rejected"):
+    if state in ("interview_requested","employer_rejected","offer_received","employer_response"):
         if not job.get("applied_at"):
             raise ValueError("Record actual application first")
     elif availability.closed(conn,job) or ledger.find_conflict(conn,job) or job.get("jobgetter_state") in ("closed","duplicate","reject"):

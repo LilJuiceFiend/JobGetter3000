@@ -277,6 +277,9 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 target.wait_for(state="detached",timeout=15000)
                 page.get_by_role("button",name="Applications",exact=True).click()
                 page.locator("#history-list").get_by_text("C# API Developer").wait_for()
+                page.get_by_role("button",name="Employment analytics",exact=True).click()
+                page.locator("#analytics-metrics").get_by_text("Applications",exact=True).wait_for()
+                assert page.locator("#analytics-metrics .metric").first.get_by_text("1",exact=True).is_visible()
                 assert not errors
             finally:
                 browser.close()

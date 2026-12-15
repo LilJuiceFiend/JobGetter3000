@@ -19,6 +19,7 @@ def now():
 
 
 def initialize(conn):
+    from applypilot.employment_analytics import initialize as init_attribution
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS jobgetter_application_attempts (
             id TEXT PRIMARY KEY, job_url TEXT NOT NULL, bundle_id TEXT,
@@ -33,6 +34,7 @@ def initialize(conn):
             state TEXT NOT NULL, at TEXT NOT NULL, reason TEXT
         );
     """)
+    init_attribution(conn)
 
 
 def find_conflict(conn, job):
@@ -91,7 +93,7 @@ def reserve(conn, job, bundle_id, route_key):
 def transition(conn, aid, target, reason=None, evidence=None):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT state,job_url FROM jobgetter_application_attempts WHERE id=?", (aid,)).fetchone()
+        row = conn.execute("SELECT state,job_url,bundle_id FROM jobgetter_application_attempts WHERE id=?", (aid,)).fetchone()
         if not row or target not in TRANSITIONS.get(row["state"], set()):
             raise ValueError("Invalid application transition")
         stamp = now()
@@ -108,13 +110,15 @@ def transition(conn, aid, target, reason=None, evidence=None):
         if target in ("submitted","manual_applied"):
             conn.execute("""UPDATE jobs SET applied_at=COALESCE(applied_at,?), apply_status='applied',
                 verification_confidence=? WHERE url=?""", (stamp,evidence,row["job_url"]))
+            from applypilot.employment_analytics import capture
+            capture(conn,aid,row["job_url"],stamp,row["bundle_id"] if target=="submitted" else None)
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
 
 
-def manual_applied(conn, job):
+def manual_applied(conn, job, used_bundle_id=None):
     """Explicit user attestation; can reserve a previously unknown external URL."""
     aid = reserve(conn, job, None, None)
     # A manual record is not evidence of an automated submission.
@@ -127,6 +131,8 @@ def manual_applied(conn, job):
                      (aid,"manual_applied",stamp))
         conn.execute("""UPDATE jobs SET applied_at=COALESCE(applied_at,?),apply_status='applied',
             verification_confidence='user_attestation' WHERE url=?""",(stamp,job["url"]))
+        from applypilot.employment_analytics import capture
+        capture(conn,aid,job["url"],stamp,used_bundle_id)
         conn.commit()
         return aid
     except BaseException:
