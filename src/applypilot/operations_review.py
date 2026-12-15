@@ -97,6 +97,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     requests=dict(conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_rescore_requests"))
     model=preferences.load(conn)
     from applypilot.discovery.quality import signals,datetime_key
+    from applypilot.adaptive_feedback import snapshot,summary
     from applypilot.config import load_search_config
     from applypilot.jobgetter_policy import load_policy
     cfg=load_search_config() or {}
@@ -182,7 +183,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             continue
         missing_count+=1
         item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at")},
-              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy)}
+              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy),"preference":preferences.rank(job,model)}
         if dice_details.guid_for(job) and dice_details.eligible(conn,job):
             status=dice_details.state(conn,job) or "available"
             item["dice_details"]=status
@@ -190,7 +191,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             dice_sample.append(item)
         incomplete_candidates.append(item)
     def incomplete_key(item):
-        return (item.get("dice_details")=="queued", -item["preflight"]["priority"],-datetime_key(item.get("discovered_at")))
+        return (item.get("dice_details")=="queued", -(item["preflight"]["priority"]+item["preference"]["adjustment"]),-datetime_key(item.get("discovered_at")))
     incomplete=sorted(incomplete_candidates,key=incomplete_key)[:min(50,limit)]
     dice_sample=sorted(dice_sample,key=incomplete_key)[:min(100,limit)]
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
@@ -198,7 +199,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
     return {"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
-            "handoff_history":handoff.history(conn),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
+            "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
 
 def report_html(report):
