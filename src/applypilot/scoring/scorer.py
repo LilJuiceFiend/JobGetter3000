@@ -137,7 +137,8 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
             from applypilot.config import load_search_config
             from applypilot.jobgetter_policy import load_policy
             from applypilot.preferences import load as load_feedback
-            normal=rank_pending(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),load_search_config() or {},load_policy(),load_feedback(conn))
+            from applypilot.adaptive_feedback import not_dismissed
+            normal=rank_pending(not_dismissed(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),conn),load_search_config() or {},load_policy(),load_feedback(conn))
             jobs=requested+[j for j in normal if j["url"] not in seen]
             if limit>0:
                 jobs=jobs[:limit]
