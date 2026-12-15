@@ -1,0 +1,9 @@
+# Pass 7.9: duplicate matching
+
+Open Mark as duplicate for a ranked comparison against the entire stored inventory, not merely the visible review queue. Job details also shows the top possible matches. The optional filter searches stored company, title, pay, location, source, URLs and listing text. An empty filter shows suggestions. Similarity combines normalized title, reported company or ATS tenant, comparable pay, location, canonical URL and overlapping listing text. Differences in employer, pay or supported ATS requisition IDs are warnings, not conclusive proof.
+
+Historical user rejections, employer rejections, closed listings, existing applications, holds and saved decisions are displayed. Previously linked aliases can be viewed but cannot become canonical targets. Multiple aliases can link to the same original. Linking still requires explicit confirmation; no fuzzy matching automatically hides or merges a posting. Ledger and vacancy-closure protections still apply to confirmed groups.
+
+New discovery records preserve explicit company fields when supplied by supported boards and JobSpy. Existing records may receive missing company metadata when rediscovered with the same URL identity. ATS tenant or explicitly labeled listing text can provide a fallback clue; neither proves company identity. Other historical records remain unknown. Company is comparison metadata, not an alteration to the existing approval/document hash. No external company lookup or new scraping is introduced.
+
+The comparison runs on demand over stored rows. Expensive listing text comparison is restricted to plausible title/employer candidates. No real database benchmark or automated bulk fuzzy deduplication is included. Regression fixtures exercise historical candidates, grouping, employer search, conflicting requisitions and metadata preservation.
