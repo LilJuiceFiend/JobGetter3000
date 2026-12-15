@@ -52,7 +52,7 @@ def mark(conn,url,target,expected_hash,target_hash):
             raise ValueError("Posting changed; review again")
         mapping=links(conn)
         if url in mapping or target in mapping or url in mapping.values():
-            raise ValueError("Restore existing duplicate links before changing groups")
+            raise ValueError("Choose an original posting, not an existing alias or group root to move")
         if original.get("jobgetter_state")=="duplicate":
             raise ValueError("Choose the original posting, not another duplicate")
         if source.get("applied_at") or source.get("apply_status") not in (None,"failed"):
@@ -88,30 +88,30 @@ def restore(conn,url,target):
         conn.commit()
     except BaseException:
         conn.rollback()
-        raise
-
-
-def search(conn,url,term,limit=25):
+def search(conn,url,term=None,limit=25):
     from applypilot.materials import posting_hash
-    term=str(term or "").strip()[:160]
-    source=conn.execute("SELECT title FROM jobs WHERE url=?",(url,)).fetchone()
+    from applypilot.duplicate_matcher import compare,employer,normalize,history,status
+    source=conn.execute("SELECT * FROM jobs WHERE url=?",(url,)).fetchone()
     if not source:
         raise ValueError("Posting not found")
-    if not term:
-        term=(source["title"] or "").strip()[:160]
-    pattern="%"+term.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
+    source=dict(source)
+    term=str(term or "").strip()[:160].casefold()
     mapping=links(conn)
+    data=history(conn)
     result=[]
-    for row in conn.execute("""SELECT * FROM jobs WHERE url<>? AND
-         (title LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')
-         ORDER BY CASE WHEN applied_at IS NOT NULL THEN 0 ELSE 1 END,
-         CASE WHEN full_description IS NOT NULL AND full_description<>'' THEN 0 ELSE 1 END,
-         discovered_at DESC LIMIT 100""",(url,pattern,pattern,pattern)):
+    for row in conn.execute("SELECT * FROM jobs WHERE url<>?",(url,)):
         job=dict(row)
-        if job["url"] in mapping or job.get("jobgetter_state")=="duplicate":
+        c,basis=employer(job)
+        if term and term not in " ".join(str(job.get(k) or "") for k in ("title","site","url","application_url","company","salary","location","description","full_description")).casefold() and term not in str(c or "").casefold():
             continue
-        result.append({**{k:job.get(k) for k in ("url","title","site","location","application_url","applied_at")},
-                       "posting_hash":posting_hash(job),"has_description":bool(job.get("full_description"))})
-        if len(result)>=limit:
-            break
-    return result
+        match=compare(source,job)
+        if not term and not match["suggested"]:
+            continue
+        labels=status(job,data)
+        target=mapping.get(job["url"])
+        result.append({**{k:job.get(k) for k in ("url","title","site","location","salary","application_url","applied_at","fit_score","discovered_at")},
+                       **match,"posting_hash":posting_hash(job),"has_description":bool(job.get("full_description")),
+                       "statuses":labels,"canonical_url":target,
+                       "can_link":not target and job.get("jobgetter_state")!="duplicate" and source["url"] not in mapping and source["url"] not in mapping.values()})
+    result.sort(key=lambda j:(-j["similarity"],0 if "Already applied" in j["statuses"] else 1,j["url"]))
+    return result[:max(1,min(100,int(limit)))]

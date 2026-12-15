@@ -547,6 +547,8 @@ def create_app(token,port,controller=None):
         result["posting_hash"]=posting_hash(job)
         from applypilot.discovery.quality import similar
         result["possible_duplicates"]=similar(conn,job)
+        from applypilot.duplicate_matcher import employer
+        result["company"],result["company_basis"]=employer(job)
         result["discovered_at"]=job.get("discovered_at")
         try:
             bundle=latest_valid(conn,root_path(),job)

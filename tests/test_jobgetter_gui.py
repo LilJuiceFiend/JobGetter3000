@@ -275,11 +275,19 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 page.once("dialog",lambda dialog:dialog.accept())
                 target.get_by_role("button",name="Mark as applied").click()
                 target.wait_for(state="detached",timeout=15000)
+                excerpt=page.locator("#incomplete tr").filter(has_text="Incomplete role")
+                page.once("dialog",lambda dialog:dialog.dismiss())
+                excerpt.get_by_role("button",name="Mark as applied",exact=True).click()
+                assert excerpt.is_visible()
+                page.once("dialog",lambda dialog:dialog.accept())
+                excerpt.get_by_role("button",name="Mark as applied",exact=True).click()
+                excerpt.wait_for(state="detached",timeout=15000)
                 page.get_by_role("button",name="Applications",exact=True).click()
+                page.locator("#history-list").get_by_text("Incomplete role",exact=True).wait_for()
                 page.locator("#history-list").get_by_text("C# API Developer").wait_for()
                 page.get_by_role("button",name="Employment analytics",exact=True).click()
                 page.locator("#analytics-metrics").get_by_text("Applications",exact=True).wait_for()
-                assert page.locator("#analytics-metrics .metric").first.get_by_text("1",exact=True).is_visible()
+                assert page.locator("#analytics-metrics .metric").first.get_by_text("2",exact=True).is_visible()
                 assert not errors
             finally:
                 browser.close()
@@ -292,13 +300,16 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
     fresh=Controller()
     fresh.refresh()
     data=fresh.status()["snapshot"]
-    assert data["report"]["applications"]["counts"]=={"manual_applied":1}
+    assert data["report"]["applications"]["counts"]=={"manual_applied":2}
     assert data["report"]["review"]["preference_count"]==1
     assert not any(j["url"]==url for j in data["report"]["review"]["jobs"])
     conn=database.get_connection()
     row=conn.execute("SELECT fit_score,verification_confidence FROM jobs WHERE url=?",(url,)).fetchone()
     assert tuple(row)==(8,"user_attestation")
-    assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_attempts").fetchone()[0]==1
+    assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_attempts").fetchone()[0]==2
+    excerpt_row=conn.execute("SELECT fit_score,full_description,applied_at FROM jobs WHERE url=?",("https://example.invalid/job/excerpt",)).fetchone()
+    assert excerpt_row[0] is None and excerpt_row[1] is None and excerpt_row[2]
+    assert not any(j["url"].endswith("/excerpt") for j in data["report"]["review"]["incomplete_sample"])
     database.close_connection()
 
 

@@ -78,6 +78,7 @@ def board_endpoint(provider, token):
 
 
 def store_feed(conn, jobs, policy):
+    from applypilot.duplicate_matcher import clean_company
     now = datetime.now(timezone.utc).isoformat()
     stats = {"new": 0, "existing": 0, "filtered": 0}
     conn.execute("BEGIN IMMEDIATE")
@@ -98,7 +99,10 @@ def store_feed(conn, jobs, policy):
             desc = job.get("full_description") or ""
             full = len(desc) > 200 and not job.get("description_is_excerpt")
             matches = {keys[key] for key in identities if key in keys}
+            company=clean_company(job.get("company"))
             if matches:
+                if len(matches)==1 and company:
+                    conn.execute("UPDATE jobs SET company=? WHERE url=? AND COALESCE(company,'')=''",(company,next(iter(matches))))
                 if len(matches) == 1 and full:
                     conn.execute("""UPDATE jobs SET full_description=?, description=?,
                         detail_scraped_at=?, detail_error=NULL
@@ -112,12 +116,12 @@ def store_feed(conn, jobs, policy):
             if not canonical_url(app):
                 app = url
             conn.execute("""INSERT INTO jobs (url,title,salary,description,location,site,strategy,
-                discovered_at,full_description,application_url,detail_scraped_at,detail_error)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                discovered_at,full_description,application_url,detail_scraped_at,detail_error,company)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (url, job["title"], job.get("salary"), desc[:500], job.get("location"),
                  job["site"], "public_ats", now, desc if full else None,
                  app, now if full or job.get("listing_only") else None,
-                 "source listing only; verify full posting manually" if job.get("listing_only") and not full else None))
+                 "source listing only; verify full posting manually" if job.get("listing_only") and not full else None,company))
             for key in identities:
                 keys[key] = url
             stats["new"] += 1

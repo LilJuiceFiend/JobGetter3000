@@ -146,7 +146,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                 state,reason="manual","Verification requires manual review"
         counts[state]+=1
         result.append({"url":job["url"],"application_url":job.get("application_url"),
-                           "title":job.get("title"),"site":job.get("site"),
+                           "title":job.get("title"),"site":job.get("site"),"company":job.get("company"),
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "discovered_at":job.get("discovered_at"),
@@ -182,7 +182,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
             continue
         missing_count+=1
-        item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at")},
+        item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at","company")},
               "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy),"preference":preferences.rank(job,model)}
         if dice_details.guid_for(job) and dice_details.eligible(conn,job):
             status=dice_details.state(conn,job) or "available"
