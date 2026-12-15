@@ -65,9 +65,10 @@ def approved_summary():
 class Quota:
     """Atomic rolling minute/24-hour reservations, shared across processes."""
 
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, daily_requests=1000):
         self.path = str(path)
         self.clock = clock
+        self.daily_requests = daily_requests
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS requests (at REAL, model TEXT, tokens INTEGER)")
             db.execute("CREATE INDEX IF NOT EXISTS request_time ON requests(at)")
@@ -84,6 +85,9 @@ class Quota:
             cooldown = db.execute("SELECT until FROM cooldown WHERE model=?", (model,)).fetchone()
             if cooldown and cooldown[0] > now:
                 return False, cooldown[0] - now
+            shared_daily=db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+            if shared_daily>=self.daily_requests:
+                return False,None
             daily = db.execute("SELECT COUNT(*) FROM requests WHERE model=?", (model,)).fetchone()[0]
             if daily >= MODELS[model]:
                 return False, None
@@ -212,4 +216,5 @@ class Router:
 def make_router():
     from applypilot.config import APP_DIR
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    return Router(Quota(APP_DIR / "jobgetter-quota.db"))
+    from applypilot.operations_budget import settings
+    return Router(Quota(APP_DIR / "jobgetter-quota.db",daily_requests=settings()["cloud_requests"]))
