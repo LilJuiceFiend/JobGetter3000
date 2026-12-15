@@ -4,7 +4,7 @@ import os
 import webbrowser
 from pathlib import Path
 from applypilot.materials import posting_hash,latest_valid
-from applypilot.materials_claims import sha,atomic_write,canonical
+from applypilot.materials_claims import sha,atomic_write
 from applypilot.apply.safe_routes import https_parts,route_for
 from applypilot.operations_budget import stamp
 
@@ -109,8 +109,12 @@ def workspace(conn,root,job,bid,answer_root,policy):
     return revision,refs,bundle
 
 def record(conn,job,expected,state,note=""):
-    from applypilot import availability,duplicates
+    from applypilot import availability
     from applypilot.apply import ledger
+    row=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
+    if not row:
+        raise ValueError("Posting no longer exists")
+    job=dict(row)
     if expected!=posting_hash(job) or state not in ("started","blocked","interview_requested","employer_rejected"):
         raise ValueError("Choose a current posting and outcome")
     if not isinstance(note,str) or len(note)>1000:
@@ -144,7 +148,13 @@ def begin(conn,root,job,expected,bid,answer_root,policy):
         raise ValueError("Approve the current documents first")
     path,refs,_=workspace(conn,root,job,bid,answer_root,policy)
     record(conn,job,expected,"started")
-    folder_status=open_folder(path)
-    opened=bool(webbrowser.open(url))
+    try:
+        folder_status=open_folder(path)
+    except OSError:
+        folder_status="path_only"
+    try:
+        opened=bool(webbrowser.open(url))
+    except (OSError,webbrowser.Error):
+        opened=False
     return {"status":"application_started","path":str(path),"folder_status":folder_status,
             "browser_opened":opened,"url":url}
