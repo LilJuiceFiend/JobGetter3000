@@ -144,8 +144,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             except Exception:
                 state,reason="manual","Verification requires manual review"
         counts[state]+=1
-        if True:
-            result.append({"url":job["url"],"application_url":job.get("application_url"),
+        result.append({"url":job["url"],"application_url":job.get("application_url"),
                            "title":job.get("title"),"site":job.get("site"),
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
