@@ -159,7 +159,7 @@ def import_listings(conn, path, provider, policy=None):
     for row in rows:
         if not isinstance(row, dict) or not row.get("url") or not row.get("title"):
             raise ValueError("Every row needs url and title")
-        fields = ("url", "title", "location", "salary", "full_description", "application_url")
+        fields = ("url", "title", "location", "salary", "full_description", "application_url", "company")
         if any(row.get(k) is not None and not isinstance(row[k], str) for k in fields):
             raise ValueError("Job fields must be strings")
         jobs.append({**{k: row.get(k) for k in fields}, "site": provider, "listing_only": True})
