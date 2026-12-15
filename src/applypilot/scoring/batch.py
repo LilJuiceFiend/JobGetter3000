@@ -109,10 +109,10 @@ def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lam
             yield batch, score_batch(router, resume, summary, batch, policy, **context)
         except Exception as exc:
             if stop_requested():
-                yield batch, [None]*len(batch)
                 return
             log.warning("Batch failed (%s); retrying individual jobs", type(exc).__name__)
             if len(batch) == 1:
+                router.last_failure_kind=type(exc).__name__
                 yield batch, [None]
                 continue
             for job in batch:
@@ -122,5 +122,8 @@ def score_batches(router, resume, summary, jobs, policy=None, stop_requested=lam
                 try:
                     yield [job], score_batch(router, resume, summary, [job], policy, **context)
                 except Exception as single_exc:
+                    if stop_requested():
+                        return
+                    router.last_failure_kind=type(single_exc).__name__
                     log.warning("Single score failed (%s)", type(single_exc).__name__)
                     yield [job], [None]
