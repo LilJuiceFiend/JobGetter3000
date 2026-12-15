@@ -70,20 +70,6 @@ def source_yield(conn,min_score):
     return sorted([{"source":k,**v,"match_rate":round(100*v["matches"]/v["scored"],1) if v["scored"] else None} for k,v in groups.items()],key=lambda x:(-x["matches"],-x["known"],x["source"]))
 
 def similar(conn,job,limit=5):
-    """Same normalized title with compatible location: suggestions only."""
-    title=" ".join(str(job.get("title") or "").casefold().split())
-    if not title:
-        return []
-    location=" ".join(str(job.get("location") or "").casefold().split())
-    result=[]
-    for row in conn.execute("""SELECT url,title,site,location,applied_at,fit_score,full_description
-        FROM jobs WHERE url<>? AND lower(trim(title))=?
-        AND COALESCE(jobgetter_state,'') NOT IN ('duplicate','closed','reject')
-        ORDER BY applied_at DESC,fit_score DESC,discovered_at DESC LIMIT 50""",(job["url"],title)):
-        other=" ".join(str(row["location"] or "").casefold().split())
-        if location and other and location!=other:
-            continue
-        result.append({k:row[k] for k in ("url","title","site","location","applied_at","fit_score")})
-        if len(result)>=limit:
-            break
-    return result
+    """Use the same historical inventory matcher as the manual comparison dialog."""
+    from applypilot.duplicates import search
+    return search(conn,job["url"],None,limit)
