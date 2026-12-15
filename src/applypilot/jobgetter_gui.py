@@ -259,7 +259,16 @@ def create_app(token,port,controller=None):
         def action(conn):
             workflow.setup(conn)
             job=workflow.job_for(conn,body["url"])
-            return {"status":"manual_applied","attempt_id":ledger.manual_applied(conn,job)}
+            bid=body.get("used_bundle_id")
+            if bid is not None:
+                from applypilot import handoff
+                from applypilot.materials import posting_hash
+                if body.get("posting_hash")!=posting_hash(job):
+                    raise ValueError("Posting changed")
+                bundle=handoff.exact_bundle(conn,root_path(),job,bid)
+                if not review.documents_approved(conn,job,bundle):
+                    raise ValueError("Document approval required")
+            return {"status":"manual_applied","attempt_id":ledger.manual_applied(conn,job,used_bundle_id=bid)}
         return ctl.short_action("manual",action) or {"status":"started"}
 
     @app.post("/api/reconcile")
@@ -514,7 +523,7 @@ def create_app(token,port,controller=None):
     @app.post("/api/handoff-outcome")
     def handoff_outcome(body:dict):
         from applypilot import handoff
-        if body.get("confirmed") is not True or body.get("outcome") not in ("blocked","interview_requested","employer_rejected"):
+        if body.get("confirmed") is not True or body.get("outcome") not in ("blocked","interview_requested","employer_rejected","offer_received","employer_response"):
             raise ValueError("Confirm application outcome")
         def action(conn):
             workflow.setup(conn)
