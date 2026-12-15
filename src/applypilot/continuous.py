@@ -80,7 +80,7 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
             else:
                 cooling.discard(k)
                 if k=="discovery_runs":
-                    next_due[k]=clock()+DISCOVERY
+                    next_due[k]=clock()+60*budget.settings(cfg)["discovery_interval_minutes"]
                 elif actual==0:
                     next_due[k]=clock()+IDLE
                 else:
