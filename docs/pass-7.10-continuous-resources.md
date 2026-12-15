@@ -9,3 +9,8 @@ Cloud model requests have a configurable shared rolling 24-hour reservation cap 
 Scoring failures receive durable per-posting retry backoff starting at 15 minutes, doubling to at most 24 hours. Changed postings start afresh; an explicit reassessment request can clear the current cooldown once. Prior valid scores survive failure. Scoring diagnostics distinguish successful results, failed/stale results, unclassified failed stages, interrupted and in-flight reservations, retry-deferred postings, and recorded cloud/local HTTP requests. Older stages cannot supply missing route-level counts. Interrupted reservations are not proof of actual model work.
 
 No new automated submissions or source access permissions. No real-workstation throughput benchmark; synthetic tests cover accounting, retry cooldown and rolling cloud cap.
+
+
+## Dice detail follow-through
+
+Previously a successful Dice detail request was deleted immediately, so the posting vanished from Needs Information while awaiting scoring (or stayed absent if the score was below the review threshold). Now the request retains its retrieved posting hash, queues priority scoring, and appears in Selected Dice detail requests with a current status. Queue reasons include provider cooldown, disabled stages, scoring retry cooldown, failure, and changed posting. Older saved descriptions awaiting scoring are shown where space permits without reconstructing lost selection history. No new detail calls are made without an individual selection. No live Dice response or workstation database was accessed; this fixes observable workflow gaps, not a confirmed diagnosis of any specific failed remote request.
