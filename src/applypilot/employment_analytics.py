@@ -2,10 +2,8 @@
 from datetime import datetime,timezone,timedelta
 from collections import defaultdict,Counter
 from statistics import median
-import re
 
 OUTCOMES={"interview_requested","employer_rejected","offer_received","employer_response"}
-MODES={"original","reordered","creative","creative_cover_only","ai_tailored","ai_cover_only"}
 
 def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_application_attribution (
@@ -81,6 +79,8 @@ def report(conn,now=None):
     rows=[]
     for job in conn.execute("SELECT url,applied_at FROM jobs WHERE applied_at IS NOT NULL"):
         applied=parse(job["applied_at"])
+        if applied and applied>now:
+            continue
         attr=attrs.get(job["url"],{})
         events=[(s,d) for s,d in outcomes[job["url"]] if d and d<=now and (not applied or d>=applied)]
         first=min((d for _,d in events),default=None)
@@ -89,6 +89,7 @@ def report(conn,now=None):
         rows.append({"day":applied.astimezone(now.tzinfo).date() if applied else None,
                      "source":source.split(":",1)[0],
                      "fit":str(score)+"/10" if score is not None else "Unknown",
+                     "role":attr.get("title") or "Unknown (historical)",
                      "material":attr.get("material_mode") or "Unknown / external",
                      "version":attr.get("bundle_id") or "Unknown / external",
                      "outcomes":{s for s,_ in events},
@@ -106,6 +107,8 @@ def report(conn,now=None):
         windows[str(length or "all")]={**summarize(subset),"daily":trend,
             "by_source":breakdown(subset,"source"),"by_fit":breakdown(subset,"fit"),
             "by_material":breakdown(subset,"material"),"by_version":breakdown(subset,"version"),
+            "by_role":breakdown(subset,"role"),
+            "aged_14_days":summarize([r for r in subset if r["day"] is not None and r["day"]<=today-timedelta(days=14)]),
             "attributed":sum(r["attributed"] for r in subset),
             "unknown_dates":sum(r["day"] is None for r in subset)}
     return {"as_of":today.isoformat(),"today":sum(r["day"]==today for r in rows),
