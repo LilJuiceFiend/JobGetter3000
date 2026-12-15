@@ -133,7 +133,10 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
             from applypilot.scoring.review_requests import pending
             requested=pending(conn,limit)
             seen={j["url"] for j in requested}
-            normal=get_jobs_by_stage(conn=conn,stage="pending_score",limit=limit+len(requested) if limit>0 else 0)
+            from applypilot.discovery.quality import rank_pending
+            from applypilot.config import load_search_config
+            from applypilot.jobgetter_policy import load_policy
+            normal=rank_pending(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),load_search_config() or {},load_policy())
             jobs=requested+[j for j in normal if j["url"] not in seen]
             if limit>0:
                 jobs=jobs[:limit]

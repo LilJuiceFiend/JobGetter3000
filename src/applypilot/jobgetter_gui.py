@@ -534,6 +534,9 @@ def create_app(token,port,controller=None):
         from applypilot.materials import posting_hash
         result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning","description")}
         result["posting_hash"]=posting_hash(job)
+        from applypilot.discovery.quality import similar
+        result["possible_duplicates"]=similar(conn,job)
+        result["discovered_at"]=job.get("discovered_at")
         try:
             bundle=latest_valid(conn,root_path(),job)
             if bundle:

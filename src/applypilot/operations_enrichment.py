@@ -10,6 +10,7 @@ from applypilot.apply.safe_routes import route_for,current_posting
 from applypilot.jobgetter_policy import load_policy
 from applypilot.jobgetter_triage import ACTIVE_SQL
 from applypilot.operations_budget import stamp
+from applypilot.materials import posting_hash
 
 
 def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,progress=lambda:None):
@@ -19,7 +20,12 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     cfg=load_search_config() or {}
     opts=cfg.get("jobgetter",{})
     cfg_policy=load_policy()
-    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0}
+    from applypilot.discovery.quality import rank_pending
+    conn.execute('''CREATE TABLE IF NOT EXISTS jobgetter_enrichment_retry (
+        job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, failures INTEGER NOT NULL,
+        next_due REAL NOT NULL, reason TEXT NOT NULL)''')
+    conn.commit()
+    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0,"retry_deferred":0}
     from applypilot.discovery.board_adapters import available_boards
     from applypilot.discovery import dice_details
     if "dice" in available_boards(cfg) and limit>0 and not stop_requested():
@@ -38,7 +44,7 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     own=client is None
     client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
     try:
-        for row in rows:
+        for row in rank_pending([dict(r) for r in rows],cfg,cfg_policy):
             if stop_requested():
                 break
             job=dict(row)
@@ -52,6 +58,17 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
             pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider=?",(route.provider,)).fetchone()
             if route.provider in blocked or (pause and pause[0]>time.time()):
                 continue
+            digest=posting_hash(job)
+            retry=conn.execute("SELECT failures,next_due FROM jobgetter_enrichment_retry WHERE job_url=? AND posting_sha256=?",(job["url"],digest)).fetchone()
+            if retry and retry["next_due"]>time.time():
+                stats["retry_deferred"]+=1
+                continue
+            failures=(retry["failures"] if retry else 0)+1
+            def defer(reason,seconds):
+                conn.execute("""INSERT INTO jobgetter_enrichment_retry VALUES(?,?,?,?,?) ON CONFLICT(job_url) DO UPDATE SET
+                    posting_sha256=excluded.posting_sha256,failures=excluded.failures,next_due=excluded.next_due,reason=excluded.reason""",
+                    (job["url"],digest,failures,time.time()+seconds,reason))
+                conn.commit()
             # These are the same public GET interfaces as default ATS discovery.
             stats["attempted"]+=1
             try:
@@ -62,19 +79,24 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
                     AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL""",
                     (live["full_description"],live["full_description"][:500],live["location"],live["salary"],
                      live.get("application_url") or live["url"],stamp(),job["url"]))
+                if cur.rowcount:
+                    conn.execute("DELETE FROM jobgetter_enrichment_retry WHERE job_url=?",(job["url"],))
                 conn.commit()
                 stats["enriched"]+=cur.rowcount
             except httpx.HTTPStatusError as exc:
                 conn.rollback()
                 stats["errors"]+=1
-                if exc.response.status_code in (401,403,429):
+                status=exc.response.status_code
+                defer("HTTP "+str(status),86400 if status in (401,403,404,410,429) else min(86400,900*2**min(failures-1,7)))
+                if status in (401,403,429):
                     blocked.add(route.provider)
                     conn.execute("""INSERT INTO discovery_provider_pause VALUES (?,?) ON CONFLICT(provider)
                         DO UPDATE SET until=MAX(until,excluded.until)""",(route.provider,time.time()+86400))
                     conn.commit()
-            except Exception:
+            except Exception as exc:
                 conn.rollback()
                 stats["errors"]+=1
+                defer(type(exc).__name__,min(86400,900*2**min(failures-1,7)))
             progress()
             if not stop_requested():
                 sleep(1)
