@@ -96,9 +96,14 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
     requests=dict(conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_rescore_requests"))
     model=preferences.load(conn)
+    from applypilot.discovery.quality import signals,datetime_key
+    from applypilot.config import load_search_config
+    from applypilot.jobgetter_policy import load_policy
+    cfg=load_search_config() or {}
+    policy=load_policy()
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
     ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
-    ranked.sort(key=lambda pair: -pair[1]["priority"])
+    ranked.sort(key=lambda pair: (-pair[1]["priority"],-datetime_key(pair[0].get("discovered_at"))))
     for job,preference in ranked:
         counts["eligible"]+=1
         if ledger.find_conflict(conn,job):
@@ -139,22 +144,28 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             except Exception:
                 state,reason="manual","Verification requires manual review"
         counts[state]+=1
-        if len(result)<limit:
+        if True:
             result.append({"url":job["url"],"application_url":job.get("application_url"),
                            "title":job.get("title"),"site":job.get("site"),
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
+                           "discovered_at":job.get("discovered_at"),
                            "bundle_id":bundle["bundle_id"] if bundle else None,
                            "material_mode":bundle["manifest"]["mode"] if bundle else None,
                            "handoff":handoffs.get(job["url"]) if handoffs.get(job["url"],{}).get("posting_sha256")==posting_hash(job) else None,
                            "regeneration_pending":material_requests.pending(conn,job) is not None,
                            "posting_hash":posting_hash(job),"rescore_pending":requests.get(job["url"])==posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
+    # Keep application-ready work visible before filling the remaining queue with new matches.
+    state_order={"ready_to_apply":0,"documents_review":1,"materials_needed":2,"manual":3,"match_review":4}
+    result.sort(key=lambda item:state_order.get(item["state"],5))
+    result=result[:limit]
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')"""
     incomplete=[]
     missing_count=0
     dice_counts={"available":0,"queued":0,"failed":0}
     dice_sample=[]
+    incomplete_candidates=[]
     for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
         job=dict(row)
         if availability.closed(conn,job):
@@ -164,16 +175,18 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
             continue
         missing_count+=1
-        item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description")},
-              "posting_hash":posting_hash(job),"approved":approved(conn,job)}
+        item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at")},
+              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy)}
         if dice_details.guid_for(job) and dice_details.eligible(conn,job):
             status=dice_details.state(conn,job) or "available"
             item["dice_details"]=status
             dice_counts[status]+=1
-            if len(dice_sample)<min(100,limit):
-                dice_sample.append(item)
-        if len(incomplete)<min(20,limit):
-            incomplete.append(item)
+            dice_sample.append(item)
+        incomplete_candidates.append(item)
+    def incomplete_key(item):
+        return (item.get("dice_details")=="queued", -item["preflight"]["priority"],-datetime_key(item.get("discovered_at")))
+    incomplete=sorted(incomplete_candidates,key=incomplete_key)[:min(50,limit)]
+    dice_sample=sorted(dice_sample,key=incomplete_key)[:min(100,limit)]
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
