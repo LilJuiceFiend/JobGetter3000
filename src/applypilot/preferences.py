@@ -54,6 +54,8 @@ def features(job):
 
 def load(conn):
     initialize(conn)
+    from applypilot.adaptive_feedback import reasons_for,ROLE_REASONS
+    reasons=reasons_for(conn)
     exact={}
     terms=defaultdict(list)
     sources=defaultdict(list)
@@ -64,7 +66,11 @@ def load(conn):
         rating=job["feedback_rating"]
         if rating not in RATINGS or posting_hash(job)!=job["feedback_hash"]:
             continue
-        exact[job["url"]]={"rating":rating,"note":job["feedback_note"]}
+        selected=reasons.get((job["url"],job["feedback_hash"]),[])
+        exact[job["url"]]={"rating":rating,"note":job["feedback_note"],"reasons":selected}
+        # Salary/location/industry objections are not evidence against a technology or title.
+        if rating in ("poor","irrelevant") and selected and not ROLE_REASONS.intersection(selected):
+            continue
         for term in features(job):
             terms[term].append(RATINGS[rating])
         if job.get("site"):
