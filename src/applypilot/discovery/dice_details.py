@@ -254,5 +254,6 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
         else:
             label="Queued; awaiting worker"
         result.append({k:job.get(k) for k in ("url","title","site","company","location","salary","fit_score")}|
-            {"posting_hash":digest,"status":label,"has_description":bool(job.get("full_description")),"legacy":status is None})
+            {"posting_hash":digest,"status":label,"has_description":bool(job.get("full_description")),"legacy":status is None,
+             "can_retry":not paused and enabled and enrichment_enabled and status in ("failed","superseded","queued") and (status!="queued" or digest!=job["request_hash"]) and eligible(conn,job)})
     return result
