@@ -32,7 +32,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         return enrich(conn,n,stop_requested=stop_requested,progress=progress)
     def scoring(n):
         r=run_scoring(limit=n,stop_requested=stop_requested,progress=progress)
-        return {"actual":r["scored"]+r["errors"],"scored":r["scored"],"errors":r["errors"],"elapsed":r["elapsed"]}
+        return {**r,"actual":r["scored"]+r["errors"]}
     def materials(n):
         review.initialize(conn)
         ledger.initialize(conn)
@@ -74,6 +74,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
     from applypilot.employment_analytics import report as employment_report
     return {"employment":employment_report(conn),"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
             "stages":stages,"budgets":budget.usage(conn,cfg,date),
+            "scoring_activity":budget.scoring_activity(conn,date),
             "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","score_ready","needs_description","excluded_unscored","applied","material_records","legacy_tailored")},
             "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
             "applications":ledger.report(conn),"discovery":coverage,
@@ -124,13 +125,14 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                         state="partial"
                         notify("Materials: approve your original resume first.")
                         continue
-                maximum=opts[kind]
-                # One discovery cycle per launcher run; other stages consume
-                # at most their remaining day allowance.
-                count=budget.start_stage(conn,ident,date,kind,maximum,1 if kind=="discovery_runs" else min(maximum,(stage_caps or {}).get(kind,maximum)))
+                # Positive settings now cap a single run, not a calendar day.
+                # Continuous mode still uses smaller bounded stage batches.
+                configured=opts[kind]
+                amount=min(configured,1 if kind=="discovery_runs" else (stage_caps or {}).get(kind,configured))
+                count=budget.start_stage(conn,ident,date,kind,None,amount)
                 if count==0:
-                    results[kind]={"state":"budget_exhausted","actual":0}
-                    notify(kind+": daily budget exhausted")
+                    results[kind]={"state":"disabled","actual":0}
+                    notify(kind+": stage disabled in settings")
                     continue
                 notify(kind+": starting (allowance "+str(count)+")")
                 try:
