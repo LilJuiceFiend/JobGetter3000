@@ -531,7 +531,9 @@ def create_app(token,port,controller=None):
         from applypilot.database import get_connection
         conn=get_connection()
         job=workflow.job_for(conn,body["url"])
+        from applypilot.materials import posting_hash
         result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning","description")}
+        result["posting_hash"]=posting_hash(job)
         try:
             bundle=latest_valid(conn,root_path(),job)
             if bundle:
