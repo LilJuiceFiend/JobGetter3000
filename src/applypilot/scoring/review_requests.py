@@ -20,6 +20,9 @@ def request(conn,url,expected):
     job=workflow.job_for(conn,url)
     if expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed") or ledger.find_conflict(conn,job):
         raise ValueError("Posting changed or protected")
+    from applypilot.scoring import retry
+    retry.initialize(conn)
+    retry.clear(conn,url,expected) # a fresh explicit request permits one immediate retry
     conn.execute("INSERT INTO jobgetter_rescore_requests VALUES(?,?,?) ON CONFLICT(job_url) DO UPDATE SET posting_sha256=excluded.posting_sha256,requested_at=excluded.requested_at",
                  (url,expected,datetime.now(timezone.utc).isoformat()))
     conn.commit()
