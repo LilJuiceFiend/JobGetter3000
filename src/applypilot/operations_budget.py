@@ -8,10 +8,10 @@ import secrets
 
 DEFAULTS = {"discovery_runs": 2, "enrichment_jobs": 40, "scoring_jobs": 200,
             "material_jobs": 40, "application_attempts": 30, "review_items": 60,
-            "min_score": 8, "cloud_requests": 1000}
+            "min_score": 8, "cloud_requests": 1000, "discovery_interval_minutes": 5}
 MAXIMA = {"discovery_runs": 12, "enrichment_jobs": 500, "scoring_jobs": 1000,
           "material_jobs": 500, "application_attempts": 100, "review_items": 500,
-          "min_score": 10, "cloud_requests": 1000}
+          "min_score": 10, "cloud_requests": 1000, "discovery_interval_minutes": 60}
 
 
 def settings(cfg=None):
@@ -23,7 +23,7 @@ def settings(cfg=None):
     if not isinstance(opts, dict) or set(opts) - set(DEFAULTS):
         raise ValueError("Unknown operations settings")
     for key,value in opts.items():
-        if type(value) is not int or not (1 if key in ("min_score","review_items") else 0) <= value <= MAXIMA[key]:
+        if type(value) is not int or not (1 if key in ("min_score","review_items","discovery_interval_minutes") else 0) <= value <= MAXIMA[key]:
             raise ValueError("Invalid operations setting: " + key)
         result[key] = value
     return result
@@ -132,7 +132,7 @@ def usage(conn,cfg=None,date=None):
                "limit":v if k=="application_attempts" or v==0 else None,
                "remaining":max(0,v-used.get(k,0)) if k=="application_attempts" or v==0 else None,
                "enabled":v>0,"run_limit":v}
-            for k,v in limits.items() if k not in ("review_items","min_score","cloud_requests")}
+            for k,v in limits.items() if k not in ("review_items","min_score","cloud_requests","discovery_interval_minutes")}
 
 def scoring_activity(conn,date=None):
     """Distinguish validated assessments, failures and unsettled reservations."""
