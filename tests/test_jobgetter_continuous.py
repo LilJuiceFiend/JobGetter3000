@@ -11,7 +11,7 @@ def db(tmp_path,monkeypatch):
     yield conn
     database.close_connection(path)
 
-def test_stage_caps_share_daily_budget(db,tmp_path,monkeypatch):
+def test_stage_caps_are_per_run_not_daily(db,tmp_path,monkeypatch):
     cfg={"jobgetter":{"operations":{"scoring_jobs":25}}}
     seen=[]
     def scoring(n):
@@ -21,8 +21,9 @@ def test_stage_caps_share_daily_budget(db,tmp_path,monkeypatch):
     for _ in range(3):
         operations.run(db,cfg,tmp_path/"ops",stages={"scoring_jobs":scoring},
                        notify=lambda _:None,stage_order=["scoring_jobs"],stage_caps={"scoring_jobs":20})
-    assert seen==[20,5]
-    assert budget.usage(db,cfg)["scoring_jobs"]["remaining"]==0
+    assert seen==[20,20,20]
+    assert budget.usage(db,cfg)["scoring_jobs"]["remaining"] is None
+    assert budget.usage(db,cfg)["scoring_jobs"]["used"]==60
     assert budget.usage(db,cfg)["material_jobs"]["used"]==0
 
 def simulate(db,details,waits_to_stop=4,signal_at=None,limits=None):
