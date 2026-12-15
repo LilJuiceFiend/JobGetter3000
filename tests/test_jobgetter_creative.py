@@ -157,4 +157,7 @@ def test_folder_handoff_only_exact_current_bundle(db,approved,monkeypatch):
         assert opened==[]
         result=client.post("/api/material-folder",json=body,headers=HEADERS)
         assert result.status_code==200 and result.json()["status"]=="opened"
-        assert opened==[str(bundle["paths"]["resume.pdf"].parent.resolve())]
+        assert opened==[result.json()["path"]]
+        exported=Path(result.json()["path"])
+        assert exported.is_relative_to(root/"Applications")
+        assert (exported/"resume.pdf").read_bytes()==bundle["paths"]["resume.pdf"].read_bytes()
