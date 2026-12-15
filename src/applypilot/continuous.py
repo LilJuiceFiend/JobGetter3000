@@ -81,6 +81,10 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
                 cooling.discard(k)
                 if k=="discovery_runs":
                     next_due[k]=clock()+60*budget.settings(cfg)["discovery_interval_minutes"]
+                elif k=="enrichment_jobs" and result.get("enriched",0)>0:
+                    next_due[k]=clock()
+                    if "scoring_jobs" not in cooling:
+                        next_due["scoring_jobs"]=clock()
                 elif actual==0:
                     next_due[k]=clock()+IDLE
                 else:
