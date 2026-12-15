@@ -45,7 +45,7 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
         now=clock()
         ready=[k for k in ORDER if usage[k]["enabled"] and next_due[k]<=now]
         if not ready:
-            possible=[next_due[k]-now for k in ORDER if usage[k]["remaining"]>0]
+            possible=[next_due[k]-now for k in ORDER if usage[k]["enabled"]]
             delay=max(1,min(MAX_WAIT,min(possible) if possible else MAX_WAIT))
             reason="Waiting for available work" if possible else "All work stages disabled; waiting for settings changes"
             update({"phase":"waiting","reason":reason,"next_check_seconds":round(delay),"cycles":cycles,"attempts":dict(totals)})
