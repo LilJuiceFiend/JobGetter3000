@@ -136,7 +136,8 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
             from applypilot.discovery.quality import rank_pending
             from applypilot.config import load_search_config
             from applypilot.jobgetter_policy import load_policy
-            normal=rank_pending(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),load_search_config() or {},load_policy())
+            from applypilot.preferences import load as load_feedback
+            normal=rank_pending(get_jobs_by_stage(conn=conn,stage="pending_score",limit=0),load_search_config() or {},load_policy(),load_feedback(conn))
             jobs=requested+[j for j in normal if j["url"] not in seen]
             if limit>0:
                 jobs=jobs[:limit]
@@ -216,13 +217,15 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
     policy = load_policy()
     from applypilot.career import approved_snapshot
     career_data=approved_snapshot(conn)
+    from applypilot.adaptive_feedback import snapshot
+    feedback=snapshot(conn)
     summary=None if career_data["local_only"] else approved_summary()
     router = make_router()
     router.stop_requested=stop_requested
     t0 = time.time()
     scored = errors = 0
     try:
-        for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested, career_data=career_data if career_data["facts"] or career_data["local_only"] else None):
+        for batch, results in score_batches(router, resume_text, summary, jobs, policy, stop_requested=stop_requested, career_data=career_data if career_data["facts"] or career_data["local_only"] else None, feedback=feedback if feedback["examples"] else None):
             now = datetime.now(timezone.utc).isoformat()
             conn.execute("BEGIN IMMEDIATE")
             for job, result in zip(batch, results, strict=True):
