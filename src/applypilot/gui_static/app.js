@@ -28,10 +28,11 @@ function renderEmployment(){
  const w=data.windows[$("analytics-window").value];if(!w)return;
  const pct=x=>x==null?"—":x+"%";
  $("analytics-context").textContent="As of "+data.as_of+" · "+data.today+" recorded today · "+w.attributed+" of "+w.applications+" have submission-time attribution. "+(w.unknown_dates?w.unknown_dates+" unknown dates. ":"")+"Recent applications have had less time to receive replies.";
- $("analytics-metrics").replaceChildren(metric("Applications",w.applications),metric("Employer responses",w.responses),metric("Interview requests",w.interviews),metric("Offers",w.offers),metric("Employer rejections",w.rejections),metric("No recorded response",w.no_recorded_response),metric("Response rate",pct(w.response_rate)),metric("Interview rate",pct(w.interview_rate)),metric("Median days to response",w.median_response_days??"—"));
+ $("analytics-metrics").replaceChildren(metric("Applications",w.applications),metric("Employer responses",w.responses),metric("Interview requests",w.interviews),metric("Offers",w.offers),metric("Employer rejections",w.rejections),metric("No recorded response",w.no_recorded_response),metric("Response rate",pct(w.response_rate)),metric("Interview rate",pct(w.interview_rate)),metric("Median days to recorded response",w.median_response_days??"—"));
+ const aged=w.aged_14_days;$("analytics-aged").textContent="Applications at least 14 calendar days old in this cohort: "+aged.applications+" · response rate "+pct(aged.response_rate)+" · interview rate "+pct(aged.interview_rate)+". This helps separate recent applications from those with more time to receive replies.";
  const trend=$("analytics-trend");trend.replaceChildren();const max=Math.max(1,...w.daily.map(x=>x.applications));
  for(const d of w.daily){const row=el("div",null,"budget-label"),bar=el("progress");bar.max=max;bar.value=d.applications;bar.setAttribute("aria-label",d.day+": "+d.applications+" applications");row.append(el("span",d.day),el("strong",d.applications));trend.append(row,bar);}
- for(const [id,key] of [["analytics-source","by_source"],["analytics-fit","by_fit"],["analytics-material","by_material"],["analytics-version","by_version"]]){
+ for(const [id,key] of [["analytics-source","by_source"],["analytics-fit","by_fit"],["analytics-role","by_role"],["analytics-material","by_material"],["analytics-version","by_version"]]){
   table($(id),["Group","Applications","Responses","Interviews","Rejections","Offers","Interview rate"],w[key].map(r=>[key==="by_version"&&r.label.length===64?r.label.slice(0,16):nice(r.label),r.applications,r.responses,r.interviews,r.rejections,r.offers,pct(r.interview_rate)]));
  }
 }
