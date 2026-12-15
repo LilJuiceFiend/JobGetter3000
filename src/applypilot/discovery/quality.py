@@ -38,10 +38,11 @@ def signals(job,cfg,policy,now=None):
     return {"priority":priority,"title_hits":title_hits,"description_hits":body_hits,
             "discovered_days_ago":age,"location_rating":match["location"],"salary_rating":match["salary"]}
 
-def rank_pending(jobs,cfg,policy):
+def rank_pending(jobs,cfg,policy,feedback=None):
     now=datetime.now(timezone.utc)
     wanted=terms(cfg)
-    return sorted(jobs,key=lambda j:(-signals(j,wanted,policy,now)["priority"],
+    from applypilot.preferences import rank
+    return sorted(jobs,key=lambda j:(-(signals(j,wanted,policy,now)["priority"]+(rank(j,feedback)["adjustment"] if feedback else 0)),
                                     -(datetime_key(j.get("discovered_at"))),j["url"]))
 
 def datetime_key(value):
