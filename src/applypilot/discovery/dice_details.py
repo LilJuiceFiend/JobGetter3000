@@ -163,7 +163,8 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
                 current=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone())
                 digest=posting_hash(current)
                 conn.execute("UPDATE jobgetter_dice_detail_requests SET status='fetched',posting_sha256=? WHERE job_url=?",(digest,job["url"]))
-                conn.execute("INSERT OR IGNORE INTO jobgetter_rescore_requests VALUES(?,?,?)",(job["url"],digest,stamp()))
+                conn.execute("""INSERT INTO jobgetter_rescore_requests VALUES(?,?,?) ON CONFLICT(job_url)
+                    DO UPDATE SET posting_sha256=excluded.posting_sha256,requested_at=excluded.requested_at""",(job["url"],digest,stamp()))
                 log.info("Dice detail: description saved; assessment queued")
                 stats["enriched"]+=1
             else:
@@ -209,6 +210,13 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
         e.message AS request_error FROM jobgetter_dice_detail_requests r JOIN jobs j ON j.url=r.job_url
         LEFT JOIN jobgetter_dice_detail_events e ON e.job_url=r.job_url AND e.posting_sha256=r.posting_sha256
         ORDER BY r.requested_at DESC LIMIT ?""",(limit,)).fetchall()
+    # Older releases deleted successful requests. Do not infer selection history.
+    if len(rows)<limit:
+        rows += conn.execute("""SELECT j.*,NULL AS request_status,NULL AS request_hash,NULL AS request_error
+            FROM jobs j LEFT JOIN jobgetter_dice_detail_requests r ON r.job_url=j.url
+            WHERE r.job_url IS NULL AND j.site='dice' AND COALESCE(j.full_description,'')<>''
+            AND j.fit_score IS NULL AND j.applied_at IS NULL ORDER BY j.detail_scraped_at DESC LIMIT ?""",
+            (limit-len(rows),)).fetchall()
     for row in rows:
         job=dict(row)
         digest=posting_hash(job)
@@ -246,5 +254,5 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
         else:
             label="Queued; awaiting worker"
         result.append({k:job.get(k) for k in ("url","title","site","company","location","salary","fit_score")}|
-            {"posting_hash":digest,"status":label,"has_description":bool(job.get("full_description"))})
+            {"posting_hash":digest,"status":label,"has_description":bool(job.get("full_description")),"legacy":status is None})
     return result
