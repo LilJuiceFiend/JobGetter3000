@@ -210,7 +210,7 @@ def report_html(report):
         return "<table><thead><tr>"+"".join("<th>"+esc(h)+"</th>" for h in headers)+"</tr></thead><tbody>"+"".join(
             "<tr>"+"".join("<td>"+v+"</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table>"
     stages=table(["Stage","Status","Work charged"],[[esc(k),esc(v.get("state")),esc(v.get("actual",v.get("reserved",0)))] for k,v in report.get("stages",{}).items()])
-    budget=table(["Daily budget","Used","Limit","Remaining"],[[esc(k),esc(v["used"]),esc(v["limit"]),esc(v["remaining"])] for k,v in report.get("budgets",{}).items()])
+    budget=table(["Daily usage","Used / reserved","Daily limit","Remaining"],[[esc(k),esc(v["used"]),esc(v["limit"] if v["limit"] is not None else "None"),esc(v["remaining"] if v["remaining"] is not None else "Unlimited")] for k,v in report.get("budgets",{}).items()])
     inventory=report.get("review",{})
     jobs=table(["Job","Fit","Location","Salary","Next step"],[
         [link(j.get("application_url") or j["url"],j["title"]),esc(j["score"]),esc(j["location"]),
@@ -237,7 +237,7 @@ th{background:#e8eef5}a{color:#145a9b}.note{padding:12px;background:#fff4d6}
         "<p>Local day: "+esc(report.get("day"))+" | Run: "+esc(report.get("state"))+"</p>"
         "<p class='note'>This report is a local snapshot. No applications are submitted by the daily runner. "
         "Inspection eligibility is not approval to submit. Use the guarded review command.</p>"
-        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily budgets</h2>"+budget+
+        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily usage</h2>"+budget+
         "<h2>Review queue</h2><p>"+esc(json.dumps(inventory.get("counts",{})))+"</p>"+jobs+
         "<h2>Incomplete listing inventory</h2><p>"+esc(inventory.get("incomplete_count",0))+" postings lack descriptions; showing a limited sample for manual follow-up.</p>"+incomplete+
         "<h2>Application ledger (all recorded attempts)</h2><p>"+esc(json.dumps(ledger_data.get("counts",{})))+"</p>"+holds+
