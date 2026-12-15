@@ -62,9 +62,9 @@ def reasons_for(conn):
     initialize(conn)
     return {(r["job_url"],r["posting_sha256"]):json.loads(r["reasons"]) for r in conn.execute("SELECT * FROM jobgetter_feedback_reasons")}
 
-def snapshot(conn):
+def snapshot(conn,model=None):
     from applypilot import preferences
-    model=preferences.load(conn)
+    model=preferences.load(conn) if model is None else model
     examples=[]
     for row in conn.execute("""SELECT j.url,j.title,j.site,j.location,j.salary,j.description
         FROM jobs j JOIN jobgetter_match_feedback f ON j.url=f.job_url ORDER BY f.changed_at DESC LIMIT 500"""):
@@ -93,20 +93,29 @@ def query_plan(cfg,data,attempt):
     Only existing configured query strings go to external providers.
     """
     from applypilot.discovery.board_adapters import queries
-    from applypilot.preferences import features,RATINGS
+    from applypilot.preferences import features
     terms=queries(cfg)
     if not data["examples"]:
         return cfg,attempt
-    if attempt%3!=0:
-        return cfg,max(1,attempt-(attempt//3))
     values=data["model"][1]
     def score(query):
         hits=[sum(values[t])/len(values[t]) for t in features({"title":query}) if len(values[t])>=2]
         return sum(hits)/len(hits) if hits else 0
     ordered=sorted(terms,key=lambda q:-score(q))
-    if ordered==terms and not any(score(q) for q in ordered):
+    if not any(score(q) for q in ordered):
+        return cfg,attempt
+    if attempt%3!=0:
         return cfg,max(1,attempt-attempt//3)
     return {**cfg,"queries":[{"query":q,"tier":1} for q in ordered]},1
+
+def dismissed_hashes(conn):
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobgetter_review_decisions'").fetchone():
+        return set()
+    return {tuple(r) for r in conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_review_decisions WHERE decision='dismiss'")}
+
+def not_dismissed(jobs,conn):
+    dismissed=dismissed_hashes(conn)
+    return [j for j in jobs if (j["url"],posting_hash(dict(j))) not in dismissed]
 
 def summary(data,cfg):
     counts=Counter(r for e in data["examples"] for r in e.get("reasons",[]))
