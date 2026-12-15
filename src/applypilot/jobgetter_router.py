@@ -126,6 +126,8 @@ class Router:
         self.stop_requested = lambda:False
         self.http = httpx.Client(timeout=60, transport=transport, trust_env=False)
         self.attempts = []
+        self.request_counts={"cloud":0,"local":0}
+        self.last_failure_kind="Model assessment failed"
         self.last_route = None
 
     def close(self):
@@ -134,6 +136,7 @@ class Router:
     def _request(self, url, model, key, messages, max_tokens):
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self.attempts.append(model)
+        self.request_counts["cloud" if url==GOOGLE else "local"]+=1
         response = self.http.post(url + "/chat/completions", headers=headers, json={
             "model": model, "messages": messages, "temperature": 0.1,
             "max_tokens": max_tokens,
