@@ -137,7 +137,8 @@ class Router:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self.attempts.append(model)
         self.request_counts["cloud" if url==GOOGLE else "local"]+=1
-        response = self.http.post(url + "/chat/completions", headers=headers, json={
+        timeout=httpx.Timeout(180,connect=5) if url!=GOOGLE else httpx.Timeout(60)
+        response = self.http.post(url + "/chat/completions", headers=headers, timeout=timeout, json={
             "model": model, "messages": messages, "temperature": 0.1,
             "max_tokens": max_tokens,
         })
