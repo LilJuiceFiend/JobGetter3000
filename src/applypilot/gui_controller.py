@@ -217,7 +217,7 @@ class Controller:
         # No other operation (particularly submission or source mutation) can
         # bypass the process lock. Commit each decision before acknowledging.
         with self.lock:
-            if self.busy and self.kind in ("daily","continuous") and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore","availability","import_posting","dice_details"):
+            if self.busy and self.kind in ("daily","continuous") and kind in ("decision","match_feedback","manual","description","document_approval","duplicate","rescore","availability","import_posting","dice_details","handoff_outcome"):
                 conn=init_db()
                 try:
                     result=action(conn)

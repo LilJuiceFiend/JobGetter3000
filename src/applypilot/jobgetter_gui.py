@@ -473,25 +473,56 @@ def create_app(token,port,controller=None):
     @app.post("/api/material-folder")
     def material_folder(body:dict):
         from applypilot.database import get_connection
-        from applypilot.materials import latest_valid,root_path
-        from pathlib import Path
-        import os
+        from applypilot.materials import root_path
+        from applypilot import handoff
+        from applypilot.jobgetter_policy import load_policy
         conn=get_connection()
         job=workflow.job_for(conn,body["url"])
-        bundle=latest_valid(conn,root_path(),job)
-        if not bundle or bundle["bundle_id"]!=body.get("bundle_id"):
-            raise ValueError("Documents changed; reopen job details")
-        expected=(Path(root_path())/"bundles"/bundle["bundle_id"]).resolve(strict=True)
-        parent=(Path(root_path())/"bundles").resolve(strict=True)
-        if expected.parent!=parent or expected.name!=bundle["bundle_id"]:
-            raise ValueError("Invalid material folder")
-        for path in bundle["paths"].values():
-            if path.resolve(strict=True).parent!=expected:
-                raise ValueError("Unexpected material path")
-        if hasattr(os,"startfile"):
-            os.startfile(str(expected))
-            return {"status":"opened","path":str(expected)}
-        return {"status":"path_only","path":str(expected)}
+        with ctl.lock:
+            path,_,_=handoff.workspace(conn,root_path(),job,body.get("bundle_id"),workflow.application_root(),load_policy())
+            return {"status":handoff.open_folder(path),"path":str(path)}
+
+    @app.post("/api/begin-application")
+    def begin_application(body:dict):
+        from applypilot.database import get_connection
+        from applypilot.materials import root_path
+        from applypilot import handoff
+        from applypilot.jobgetter_policy import load_policy
+        if body.get("confirmed") is not True:
+            raise ValueError("Confirm manual application start")
+        with ctl.lock:
+            conn=get_connection()
+            workflow.setup(conn)
+            review.initialize(conn)
+            job=workflow.job_for(conn,body["url"])
+            result=handoff.begin(conn,root_path(),job,body.get("posting_hash"),body.get("bundle_id"),workflow.application_root(),load_policy())
+            ctl.safe_checkpoint()
+            return result
+
+    @app.post("/api/application-reference")
+    def application_reference(body:dict):
+        from applypilot.database import get_connection
+        from applypilot import handoff
+        from applypilot.jobgetter_policy import load_policy
+        from applypilot.materials import posting_hash
+        conn=get_connection()
+        job=workflow.job_for(conn,body["url"])
+        if body.get("posting_hash")!=posting_hash(job):
+            raise ValueError("Posting changed")
+        return {"answers":handoff.reference(job,workflow.application_root(),load_policy())}
+
+    @app.post("/api/handoff-outcome")
+    def handoff_outcome(body:dict):
+        from applypilot import handoff
+        if body.get("confirmed") is not True or body.get("outcome") not in ("blocked","interview_requested","employer_rejected"):
+            raise ValueError("Confirm application outcome")
+        def action(conn):
+            workflow.setup(conn)
+            review.initialize(conn)
+            job=workflow.job_for(conn,body["url"])
+            handoff.record(conn,job,body.get("posting_hash"),body["outcome"],body.get("note",""))
+            return {"status":body["outcome"]}
+        return ctl.short_action("handoff_outcome",action) or {"status":"started"}
 
     @app.post("/api/job-detail")
     def job_detail(body:dict):
@@ -500,7 +531,9 @@ def create_app(token,port,controller=None):
         from applypilot.database import get_connection
         conn=get_connection()
         job=workflow.job_for(conn,body["url"])
+        from applypilot.materials import posting_hash
         result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning","description")}
+        result["posting_hash"]=posting_hash(job)
         try:
             bundle=latest_valid(conn,root_path(),job)
             if bundle:
