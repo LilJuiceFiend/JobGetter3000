@@ -29,7 +29,7 @@ def normalize_dice(data):
         if item.get("isRemote") and "remote" not in loc.lower():
             loc += " Remote"
         yield {"url": item.get("detailsPageUrl"), "title": item.get("title"),
-               "location": loc.strip(), "salary": item.get("salary"),
+               "location": loc.strip(), "salary": item.get("salary"), "company": item.get("companyName"),
                "full_description": plain(item.get("summary")), "description_is_excerpt": True, "site": "dice",
                "listing_only": True}
 
@@ -90,7 +90,7 @@ def normalize_feed(provider, data):
         for item in data:
             if not item.get("id") or not item.get("position"):
                 continue
-            yield {"url": item.get("url"), "title": item["position"],
+            yield {"url": item.get("url"), "title": item["position"], "company": item.get("company"),
                    "location": (item.get("location") or "") + " Remote",
                    "salary": None, "full_description": plain(item.get("description")),
                    "site": provider, "listing_only": True}
@@ -102,7 +102,7 @@ def normalize_feed(provider, data):
                    "site": provider, "listing_only": True}
     elif provider == "jobicy":
         for item in data["jobs"]:
-            yield {"url": item.get("url"), "title": item.get("jobTitle"),
+            yield {"url": item.get("url"), "title": item.get("jobTitle"), "company": item.get("companyName"),
                    "location": (item.get("jobGeo") or "") + " Remote",
                    "salary": None, "full_description": plain(item.get("jobDescription") or item.get("jobExcerpt")),
                    "description_is_excerpt": not bool(item.get("jobDescription")),
@@ -128,12 +128,12 @@ def normalize_feed(provider, data):
                 loc += " Remote"
             desc = "\n".join(str(x or "") for x in (row.get("QualificationSummary"),
                       detail.get("JobSummary"), detail.get("MajorDuties")))
-            yield {"url": row.get("PositionURI"), "title": row.get("PositionTitle"),
+            yield {"url": row.get("PositionURI"), "title": row.get("PositionTitle"), "company": row.get("OrganizationName"),
                    "location": loc, "salary": None, "full_description": plain(desc),
                    "site": provider, "listing_only": True}
     elif provider == "adzuna":
         for item in data["results"]:
-            yield {"url": item.get("redirect_url"), "title": item.get("title"),
+            yield {"url": item.get("redirect_url"), "title": item.get("title"), "company": (item.get("company") or {}).get("display_name"),
                    "location": (item.get("location") or {}).get("display_name"),
                    # The API includes model-estimated salaries; never hard-filter by these.
                    "salary": None, "full_description": plain(item.get("description")),
