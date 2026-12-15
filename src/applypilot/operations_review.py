@@ -88,6 +88,9 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         _,answers=approved_answers.load(answer_root)
     except Exception:
         answers=None
+    from applypilot import handoff
+    handoffs=handoff.current(conn)
+    conn.commit()
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
             "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
@@ -143,6 +146,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
                            "material_mode":bundle["manifest"]["mode"] if bundle else None,
+                           "handoff":handoffs.get(job["url"]) if handoffs.get(job["url"],{}).get("posting_sha256")==posting_hash(job) else None,
                            "regeneration_pending":material_requests.pending(conn,job) is not None,
                            "posting_hash":posting_hash(job),"rescore_pending":requests.get(job["url"])==posting_hash(job),"approved":approved(conn,job),"preference":preference,"direct_route":bool(route)})
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
@@ -175,7 +179,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
     return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
-            "preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
+            "handoff_history":handoff.history(conn),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
 
 def report_html(report):
