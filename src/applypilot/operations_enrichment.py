@@ -44,7 +44,9 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     own=client is None
     client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
     try:
-        for row in rank_pending([dict(r) for r in rows],cfg,cfg_policy):
+        from applypilot.preferences import load as load_feedback
+        from applypilot.adaptive_feedback import not_dismissed
+        for row in rank_pending(not_dismissed([dict(r) for r in rows],conn),cfg,cfg_policy,load_feedback(conn)):
             if stop_requested():
                 break
             job=dict(row)

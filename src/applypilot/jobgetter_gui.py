@@ -248,7 +248,9 @@ def create_app(token,port,controller=None):
             raise ValueError()
         def action(conn):
             job=workflow.job_for(conn,url)
-            preferences.record(conn,job,body.get("rating"),body.get("note",""),body.get("posting_hash"))
+            from applypilot.adaptive_feedback import save
+            save(conn,job,body.get("rating"),body.get("note",""),body.get("posting_hash"),
+                 body.get("reasons",[]),reject=body.get("reject") is True)
             return {"status":"feedback_saved"}
         return ctl.short_action("match_feedback",action) or {"status":"started"}
 

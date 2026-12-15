@@ -1,8 +1,8 @@
 """Local, reversible job desirability feedback, separate from fit and eligibility.
 
-No models, inference of qualifications, external calls or automatic decisions.
-Free-text notes remain literal local notes. Only explicit ratings train the
-small, bounded ranking heuristic; new evidence replaces old evidence per URL.
+No inference of qualifications, external calls or automatic decisions.
+Explicit ratings and scoped reasons train a small, bounded ranking heuristic.
+Free-text notes are available separately to local scoring as preference examples.
 """
 from collections import defaultdict
 import re
@@ -33,6 +33,9 @@ def record(conn,job,rating,note="",expected_hash=None):
     if expected_hash!=digest:
         raise ValueError("Posting changed; review again")
     initialize(conn)
+    from applypilot.adaptive_feedback import initialize as init_reasons
+    init_reasons(conn)
+    conn.execute("DELETE FROM jobgetter_feedback_reasons WHERE job_url=?",(job["url"],))
     if rating=="clear":
         conn.execute("DELETE FROM jobgetter_match_feedback WHERE job_url=?",(job["url"],))
     else:
@@ -54,6 +57,8 @@ def features(job):
 
 def load(conn):
     initialize(conn)
+    from applypilot.adaptive_feedback import reasons_for,ROLE_REASONS
+    reasons=reasons_for(conn)
     exact={}
     terms=defaultdict(list)
     sources=defaultdict(list)
@@ -64,7 +69,11 @@ def load(conn):
         rating=job["feedback_rating"]
         if rating not in RATINGS or posting_hash(job)!=job["feedback_hash"]:
             continue
-        exact[job["url"]]={"rating":rating,"note":job["feedback_note"]}
+        selected=reasons.get((job["url"],job["feedback_hash"]),[])
+        exact[job["url"]]={"rating":rating,"note":job["feedback_note"],"reasons":selected}
+        # Salary/location/industry objections are not evidence against a technology or title.
+        if rating in ("poor","irrelevant") and selected and not ROLE_REASONS.intersection(selected):
+            continue
         for term in features(job):
             terms[term].append(RATINGS[rating])
         if job.get("site"):
