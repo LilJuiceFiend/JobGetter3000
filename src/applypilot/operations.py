@@ -71,7 +71,8 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
     from applypilot.discovery.quality import source_yield
     coverage["inventory_yield"]=source_yield(conn,opts["min_score"])
     coverage["match_threshold"]=opts["min_score"]
-    return {"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
+    from applypilot.employment_analytics import report as employment_report
+    return {"employment":employment_report(conn),"run_id":run_id,"day":date,"state":state,"generated_at":budget.stamp(),
             "stages":stages,"budgets":budget.usage(conn,cfg,date),
             "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","score_ready","needs_description","excluded_unscored","applied","material_records","legacy_tailored")},
             "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
