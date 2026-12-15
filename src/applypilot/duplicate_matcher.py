@@ -20,6 +20,10 @@ def employer(job):
     provider,sep,tenant=site.partition(":")
     if sep and provider in {"greenhouse","lever","lever_eu","ashby","bamboohr","recruitee","workday","smartrecruiters","icims"}:
         return tenant.split("/")[0],"ATS tenant (not verified company name)"
+    from applypilot.apply.safe_routes import route_for
+    route=route_for(job.get("application_url") or job.get("url"))
+    if route:
+        return route.tenant,"ATS tenant (not verified company name)"
     # Only explicitly labelled company fields from the stored listing, not a guess
     # based on names mentioned in prose.
     description=job.get("full_description") or job.get("description") or ""
@@ -69,6 +73,9 @@ def compare(a,b):
         score+=8;reasons.append("Same location")
     elif l1 and l2 and "remote" in l1.split() and "remote" in l2.split():
         score+=3;reasons.append("Both mention remote")
+    if not exact and ratio<.50 and not same_company:
+        return {"similarity":max(0,score),"reasons":reasons,"warnings":warnings,
+                "company":c2,"company_basis":basis2,"source_company":c1,"source_company_basis":basis1,"suggested":False}
     d1,d2=normalize((a.get("full_description") or a.get("description") or "")[:12000]),normalize((b.get("full_description") or b.get("description") or "")[:12000])
     # Compare word shingles to recognize cross-board copies without expensive text alignment.
     def shingles(d):
@@ -95,7 +102,6 @@ def table_exists(conn,name):
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
 
 def history(conn):
-    from applypilot.materials import posting_hash
     decisions={}
     if table_exists(conn,"jobgetter_review_decisions"):
         for r in conn.execute("SELECT job_url,posting_sha256,decision FROM jobgetter_review_decisions"):
