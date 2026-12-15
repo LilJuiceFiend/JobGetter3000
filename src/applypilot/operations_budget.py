@@ -57,7 +57,7 @@ def initialize(conn):
 
 
 def reserve_in_transaction(conn, kind, amount, maximum, date=None):
-    """Caller must hold BEGIN IMMEDIATE. Never oversubscribe."""
+    """Caller holds BEGIN IMMEDIATE. None means accounting only; finite limits are enforced."""
     date = date or day()
     used = conn.execute("SELECT used FROM jobgetter_daily_budget WHERE day=? AND kind=?",
                         (date,kind)).fetchone()
@@ -91,7 +91,7 @@ def start_stage(conn, run_id, date, kind, maximum, amount):
     try:
         count=reserve_in_transaction(conn,kind,amount,maximum,date)
         conn.execute("""INSERT INTO jobgetter_operation_stages(run_id,stage,state,reserved,started)
-            VALUES(?,?,?,?,?)""",(run_id,kind,"running" if count else "budget_exhausted",count,stamp()))
+            VALUES(?,?,?,?,?)""",(run_id,kind,"running" if count else "disabled" if maximum is None else "budget_exhausted",count,stamp()))
         conn.commit()
         return count
     except BaseException:
