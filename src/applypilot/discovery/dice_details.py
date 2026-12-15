@@ -1,0 +1,181 @@
+"""Dice detail requests only for individually selected postings.
+
+Search summaries are never upgraded to full descriptions by guessing.
+Existing Dice listing URLs carry the GUID; never use Dice's internal id.
+"""
+import asyncio
+import json
+import re
+import time
+from urllib.parse import urlsplit
+from applypilot.materials import posting_hash
+from applypilot.discovery.public_ats import plain
+
+GUID=re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+ENDPOINT="https://mcp.dice.com/mcp"
+
+def guid_for(job):
+    if job.get("site")!="dice":
+        return None
+    try:
+        p=urlsplit(job.get("url") or "")
+        match=re.fullmatch(r"/job-detail/("+GUID.pattern+r")/?",p.path)
+        if p.scheme=="https" and p.hostname in ("dice.com","www.dice.com") and not p.username and not p.password and p.port in (None,443) and match:
+            return match.group(1).lower()
+    except ValueError:
+        pass
+    return None
+
+def initialize(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_dice_detail_requests (
+        job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, guid TEXT NOT NULL,
+        status TEXT NOT NULL, requested_at REAL NOT NULL)""")
+
+def state(conn,job):
+    row=conn.execute("SELECT status,posting_sha256 FROM jobgetter_dice_detail_requests WHERE job_url=?",(job["url"],)).fetchone()
+    return row[0] if row and row[1]==posting_hash(job) else None
+
+def eligible(conn,job):
+    from applypilot import availability
+    from applypilot.apply import ledger
+    from applypilot.operations_budget import day
+    if not guid_for(job) or job.get("full_description") or job.get("fit_score") is not None or job.get("applied_at") or job.get("apply_status") is not None or job.get("tailored_resume_path") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed"):
+        return False
+    if availability.closed(conn,job) or ledger.find_conflict(conn,job):
+        return False
+    row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job))).fetchone()
+    return not (row and (row[0]=="dismiss" or (row[0]=="defer" and row[1] and row[1]>day())))
+
+def request(conn,url,expected):
+    from applypilot.apply import workflow
+    from applypilot import operations_review
+    workflow.setup(conn)
+    operations_review.initialize(conn)
+    initialize(conn)
+    job=workflow.job_for(conn,url)
+    if expected!=posting_hash(job) or not eligible(conn,job):
+        raise ValueError("Choose a current incomplete Dice posting")
+    conn.execute("""INSERT INTO jobgetter_dice_detail_requests VALUES(?,?,?,?,?)
+        ON CONFLICT(job_url) DO UPDATE SET posting_sha256=excluded.posting_sha256,guid=excluded.guid,
+        status='queued',requested_at=excluded.requested_at
+        WHERE jobgetter_dice_detail_requests.status<>'queued' OR
+              jobgetter_dice_detail_requests.posting_sha256<>excluded.posting_sha256""",
+        (url,expected,guid_for(job),"queued",time.time()))
+    conn.commit()
+
+def pending(conn):
+    rows=conn.execute("""SELECT j.*,r.posting_sha256 AS request_hash,r.guid AS request_guid
+        FROM jobgetter_dice_detail_requests r JOIN jobs j ON j.url=r.job_url
+        WHERE r.status='queued' ORDER BY r.requested_at""").fetchall()
+    result=[]
+    for row in rows:
+        job=dict(row)
+        digest=job.pop("request_hash")
+        guid=job.pop("request_guid")
+        if digest==posting_hash(job) and guid==guid_for(job) and eligible(conn,job):
+            result.append(job)
+    return result
+
+class DetailError(RuntimeError):
+    def __init__(self,restricted=False):
+        super().__init__("Dice detail request failed")
+        self.restricted=restricted
+
+def unpack_detail(result):
+    if result.isError:
+        # Do not log or store remote error bodies. Respect reported restrictions.
+        message=" ".join(str(getattr(b,"text","")) for b in result.content).lower()
+        raise DetailError(any(x in message for x in ("429","403","401","rate limit","forbidden","unauthorized","access denied")))
+    payload=result.structuredContent
+    if isinstance(payload,dict) and isinstance(payload.get("result"),dict):
+        payload=payload["result"]
+    if not isinstance(payload,dict) or "description" not in payload:
+        for block in result.content:
+            if getattr(block,"type",None)=="text":
+                try:
+                    parsed=json.loads(block.text)
+                except ValueError:
+                    continue
+                if isinstance(parsed,dict) and isinstance(parsed.get("result"),dict):
+                    parsed=parsed["result"]
+                if isinstance(parsed,dict) and "description" in parsed:
+                    payload=parsed
+                    break
+    if not isinstance(payload,dict) or not isinstance(payload.get("description"),str):
+        raise DetailError()
+    description=plain(payload["description"]).strip()
+    if not 80<=len(description)<=60000:
+        raise DetailError()
+    return description
+
+async def fetch_async(guid):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    async with asyncio.timeout(40):
+        async with streamablehttp_client(ENDPOINT) as (read,write,_):
+            async with ClientSession(read,write) as session:
+                await session.initialize()
+                return unpack_detail(await session.call_tool("get_job_details",{"job_id":guid}))
+
+def fetch(guid):
+    if not isinstance(guid,str) or not GUID.fullmatch(guid):
+        raise ValueError("Invalid Dice GUID")
+    return asyncio.run(fetch_async(guid))
+
+def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:None,sleep=time.sleep):
+    """Process only selected jobs; each request consumes one enrichment attempt."""
+    from applypilot.operations_budget import stamp
+    from applypilot import operations_review
+    from applypilot.apply import ledger
+    from applypilot.discovery.registry import initialize as init_registry
+    init_registry(conn)
+    ledger.initialize(conn)
+    operations_review.initialize(conn)
+    initialize(conn)
+    conn.commit()
+    stats={"attempted":0,"enriched":0,"errors":0}
+    fetcher=fetcher or fetch
+    for job in pending(conn):
+        if stop_requested() or stats["attempted"]>=limit:
+            break
+        pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider='dice'").fetchone()
+        if pause and pause[0]>time.time():
+            break
+        current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
+        if not current or posting_hash(dict(current))!=posting_hash(job) or not eligible(conn,dict(current)):
+            continue
+        stats["attempted"]+=1
+        try:
+            description=fetcher(guid_for(job))
+            if not isinstance(description,str) or not 80<=len(description.strip())<=60000:
+                raise DetailError()
+            conn.execute("BEGIN IMMEDIATE")
+            current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
+            if current and posting_hash(dict(current))==posting_hash(job) and eligible(conn,dict(current)):
+                conn.execute("""UPDATE jobs SET full_description=?,description=?,detail_scraped_at=?,detail_error=NULL
+                    WHERE url=?""",(description.strip(),description.strip()[:500],stamp(),job["url"]))
+                conn.execute("DELETE FROM jobgetter_dice_detail_requests WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job)))
+                stats["enriched"]+=1
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            stats["errors"]+=1
+            # A failed individual detail request does not imply a closed vacancy.
+            # Retry only on another explicit selection; no unbounded retry loops.
+            conn.execute("UPDATE jobgetter_dice_detail_requests SET status='failed' WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job)))
+            restricted=getattr(exc,"restricted",False)
+            # MCP transport may wrap HTTP status errors in exception groups.
+            stack=[exc]
+            while stack:
+                e=stack.pop()
+                stack.extend(getattr(e,"exceptions",()))
+                response=getattr(e,"response",None)
+                restricted=restricted or getattr(response,"status_code",None) in (401,403,429)
+            if restricted:
+                conn.execute("""INSERT INTO discovery_provider_pause VALUES('dice',?) ON CONFLICT(provider)
+                    DO UPDATE SET until=MAX(until,excluded.until)""",(time.time()+86400,))
+            conn.commit()
+        progress()
+        if not stop_requested():
+            sleep(1)
+    return stats

@@ -16,17 +16,27 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     from applypilot.discovery.registry import initialize
     initialize(conn)
     from applypilot.config import load_search_config
-    opts=load_search_config().get("jobgetter",{})
+    cfg=load_search_config() or {}
+    opts=cfg.get("jobgetter",{})
     cfg_policy=load_policy()
+    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0}
+    from applypilot.discovery.board_adapters import available_boards
+    from applypilot.discovery import dice_details
+    if "dice" in available_boards(cfg) and limit>0 and not stop_requested():
+        result=dice_details.process(conn,limit,stop_requested=stop_requested,progress=progress,sleep=sleep)
+        for key,value in result.items():
+            stats[key]+=value
+        stats["dice_attempted"]=result["attempted"]
+        stats["dice_enriched"]=result["enriched"]
+    # Read remaining incomplete jobs after selected Dice detail retrieval.
     rows=conn.execute("""SELECT * FROM jobs WHERE COALESCE(full_description,'')=''
         AND fit_score IS NULL AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
         AND """+ACTIVE_SQL+""" ORDER BY discovered_at DESC,url""").fetchall()
-    own=client is None
-    client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
-    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0}
     blocked=set(opts.get("disabled_ats") or [])
     if opts.get("direct_feeds",True) is False:
         blocked.update(("greenhouse","lever","lever_eu"))
+    own=client is None
+    client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
     try:
         for row in rows:
             if stop_requested():
