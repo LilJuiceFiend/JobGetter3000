@@ -103,9 +103,12 @@ def table_exists(conn,name):
 
 def history(conn):
     decisions={}
+    older_rejections=set()
     if table_exists(conn,"jobgetter_review_decisions"):
         for r in conn.execute("SELECT job_url,posting_sha256,decision FROM jobgetter_review_decisions"):
             decisions[(r[0],r[1])]=r[2]
+            if r[2]=="dismiss":
+                older_rejections.add(r[0])
     closed=set()
     if table_exists(conn,"jobgetter_closed_postings"):
         closed={r[0] for r in conn.execute("SELECT job_url FROM jobgetter_closed_postings")}
@@ -117,11 +120,11 @@ def history(conn):
     if table_exists(conn,"jobgetter_handoff_events"):
         for r in conn.execute("SELECT job_url,state FROM jobgetter_handoff_events ORDER BY id"):
             outcomes[r[0]]=r[1]
-    return decisions,closed,attempts,outcomes
+    return decisions,closed,attempts,outcomes,older_rejections
 
 def status(job,data):
     from applypilot.materials import posting_hash
-    decisions,closed,attempts,outcomes=data
+    decisions,closed,attempts,outcomes,older_rejections=data
     url=job["url"]
     labels=[]
     if job.get("applied_at") or job.get("apply_status") in ("applied","submitted") or attempts.get(url) in ("submitted","manual_applied"):
@@ -139,6 +142,8 @@ def status(job,data):
         labels.append("Deferred")
     elif decision=="approve":
         labels.append("Approved")
+    if decision!="dismiss" and url in older_rejections:
+        labels.append("Earlier posting version rejected")
     if job.get("jobgetter_state")=="reject":
         labels.append("Filtered by eligibility")
     if job.get("jobgetter_state")=="duplicate":
