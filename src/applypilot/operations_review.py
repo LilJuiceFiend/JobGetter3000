@@ -157,6 +157,13 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     # Keep application-ready work visible before filling the remaining queue with new matches.
     state_order={"ready_to_apply":0,"documents_review":1,"materials_needed":2,"manual":3,"match_review":4}
     result.sort(key=lambda item:state_order.get(item["state"],5))
+    # Each state has its own bounded sample, so filtering cannot hide a whole
+    # state simply because another state filled the overview quota.
+    state_samples={}
+    for item in result:
+        group=state_samples.setdefault(item["state"],[])
+        if len(group)<limit:
+            group.append(item)
     result=result[:limit]
     incomplete_where = """COALESCE(full_description,'')='' AND applied_at IS NULL
         AND COALESCE(jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')"""
@@ -189,7 +196,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
-    return {"counts":counts,"jobs":result,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
+    return {"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "handoff_history":handoff.history(conn),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
