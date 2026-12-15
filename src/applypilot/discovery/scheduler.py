@@ -43,6 +43,8 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
     client = client or httpx.Client(timeout=20, trust_env=False, follow_redirects=False,
                                     headers={"Accept": "application/json", "User-Agent": "JobGetter3000/0.3 (personal job discovery)"})
     policy = load_policy()
+    from applypilot.adaptive_feedback import snapshot,query_plan
+    feedback=snapshot(conn)
     broad = registry.due(conn, len(board_names), now=started, board_names=board_names)
     employers = registry.due(conn, max_employers, approved, started, disabled=disabled, authorized=authorized(cfg)) if opts.get("direct_feeds", True) else []
     # Alternate broad boards with employers. Every source has independent
@@ -68,11 +70,12 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
             status = "ok"
             retry_after = 0
             try:
+                board_cfg,board_attempt=query_plan(cfg,feedback,source["attempts"]+1) if is_board else (cfg,source["attempts"]+1)
                 if is_board and provider in JOBSPY:
                     from applypilot.discovery.jobspy import run_discovery
-                    subset = dict(cfg)
+                    subset = dict(board_cfg)
                     subset["boards"] = [provider]
-                    terms = query_slice(cfg, source["attempts"]+1, 2)
+                    terms = query_slice(board_cfg, board_attempt, 2)
                     subset["queries"] = [{"query": q, "tier": 1} for q in terms]
                     subset["jobgetter"] = dict(opts, max_board_queries=6)
                     result = run_discovery(subset)
@@ -85,7 +88,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
                         status = "blocked"
                 else:
                     if is_board:
-                        jobs = fetch_board(client, provider, cfg, source["attempts"]+1)
+                        jobs = fetch_board(client, provider, board_cfg, board_attempt)
                     else:
                         # Only these observed identities are used for detail-fetch dedup.
                         existing = set()
