@@ -197,7 +197,13 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
-    return {"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
+    from applypilot.discovery.board_adapters import available_boards
+    from applypilot.operations_budget import settings
+    from applypilot.discovery.registry import initialize as init_registry
+    init_registry(conn)
+    opts=settings(cfg)
+    tracked=dice_details.tracking(conn,min_score,"dice" in available_boards(cfg),opts["enrichment_jobs"]>0,opts["scoring_jobs"]>0)
+    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
@@ -210,7 +216,7 @@ def report_html(report):
         return "<table><thead><tr>"+"".join("<th>"+esc(h)+"</th>" for h in headers)+"</tr></thead><tbody>"+"".join(
             "<tr>"+"".join("<td>"+v+"</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table>"
     stages=table(["Stage","Status","Work charged"],[[esc(k),esc(v.get("state")),esc(v.get("actual",v.get("reserved",0)))] for k,v in report.get("stages",{}).items()])
-    budget=table(["Daily budget","Used","Limit","Remaining"],[[esc(k),esc(v["used"]),esc(v["limit"]),esc(v["remaining"])] for k,v in report.get("budgets",{}).items()])
+    budget=table(["Daily usage","Used / reserved","Daily limit","Remaining"],[[esc(k),esc(v["used"]),esc(v["limit"] if v["limit"] is not None else "None"),esc(v["remaining"] if v["remaining"] is not None else "Unlimited")] for k,v in report.get("budgets",{}).items()])
     inventory=report.get("review",{})
     jobs=table(["Job","Fit","Location","Salary","Next step"],[
         [link(j.get("application_url") or j["url"],j["title"]),esc(j["score"]),esc(j["location"]),
@@ -237,7 +243,7 @@ th{background:#e8eef5}a{color:#145a9b}.note{padding:12px;background:#fff4d6}
         "<p>Local day: "+esc(report.get("day"))+" | Run: "+esc(report.get("state"))+"</p>"
         "<p class='note'>This report is a local snapshot. No applications are submitted by the daily runner. "
         "Inspection eligibility is not approval to submit. Use the guarded review command.</p>"
-        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily budgets</h2>"+budget+
+        "<h2>Run stages</h2><p>New jobs: "+esc(report.get("stages",{}).get("discovery_runs",{}).get("new",0))+" | Scored: "+esc(report.get("stages",{}).get("scoring_jobs",{}).get("scored",0))+" | Materials prepared: "+esc(report.get("stages",{}).get("material_jobs",{}).get("approved",0))+"</p>"+stages+"<h2>Daily usage</h2>"+budget+
         "<h2>Review queue</h2><p>"+esc(json.dumps(inventory.get("counts",{})))+"</p>"+jobs+
         "<h2>Incomplete listing inventory</h2><p>"+esc(inventory.get("incomplete_count",0))+" postings lack descriptions; showing a limited sample for manual follow-up.</p>"+incomplete+
         "<h2>Application ledger (all recorded attempts)</h2><p>"+esc(json.dumps(ledger_data.get("counts",{})))+"</p>"+holds+

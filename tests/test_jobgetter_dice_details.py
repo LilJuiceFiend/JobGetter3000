@@ -68,6 +68,14 @@ def test_only_selected_posting_is_fetched(db):
     assert db.execute("SELECT full_description FROM jobs WHERE url=?",(URL,)).fetchone()[0]==DESC.strip()
     assert db.execute("SELECT full_description FROM jobs WHERE url=?",(other["url"],)).fetchone()[0] is None
     assert not details.pending(db)
+    current=workflow.job_for(db,URL)
+    assert details.state(db,current)=="fetched"
+    from applypilot.scoring.review_requests import pending,store
+    assert [j["url"] for j in pending(db,0)]==[URL]
+    assert details.tracking(db,8)[0]["status"]=="Description saved; awaiting scoring"
+    assert store(db,current,{"score":6,"model":"fixture","keywords":"C#","reasoning":"Some gaps."},"2026-12-15")
+    db.commit()
+    assert details.tracking(db,8)[0]["status"]=="Scored below review threshold"
 
 def test_failed_request_not_automatically_retried(db):
     job=insert(db)
@@ -91,6 +99,9 @@ def test_provider_restriction_pauses_other_selected_requests(db):
     assert stats["attempted"]==1
     assert db.execute("SELECT until FROM discovery_provider_pause WHERE provider='dice'").fetchone()
     assert len(details.pending(db))==1
+    statuses={j["url"]:j["status"] for j in details.tracking(db,8)}
+    assert statuses[first["url"]].startswith("Retrieval failed: Provider")
+    assert statuses[second["url"]]=="Queued; Dice provider cooldown"
 
 def test_changed_posting_is_not_overwritten(db):
     job=insert(db)
@@ -109,3 +120,12 @@ def test_closed_or_dismissed_job_not_fetched(db):
     assert not details.pending(db)
     with pytest.raises(ValueError):
         details.request(db,URL,posting_hash(job))
+
+
+def test_legacy_saved_description_still_visible(db):
+    job=insert(db)
+    db.execute("UPDATE jobs SET full_description=? WHERE url=?",(DESC,URL))
+    db.commit()
+    rows=details.tracking(db,8,scoring_enabled=False)
+    assert len(rows)==1 and rows[0]["legacy"]
+    assert rows[0]["status"]=="Description saved; scoring disabled"

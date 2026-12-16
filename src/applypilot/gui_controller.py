@@ -126,7 +126,7 @@ class Controller:
             owner=threading.get_ident()
             prefixes=("Evaluating jobs ","Retrying job: ","Score progress:",
                       "Scoring/provider request: ","Local model request: ",
-                      "Cloud model ","Batch failed (","Single score failed (","Preparing tailored documents: ","Tailoring fell back (","Discovery ")
+                      "Cloud model ","Batch failed (","Single score failed (","Preparing tailored documents: ","Tailoring fell back (","Discovery ","Dice detail: ")
             controller=self
             class ProgressHandler(logging.Handler):
                 def emit(self, record):
@@ -136,7 +136,7 @@ class Controller:
                             controller.note(time.strftime("%H:%M:%S")+"  "+message)
             handler=ProgressHandler()
             loggers=[logging.getLogger(name) for name in (
-                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router","applypilot.materials","applypilot.discovery.scheduler")]
+                "applypilot.scoring.batch","applypilot.scoring.scorer","applypilot.jobgetter_router","applypilot.materials","applypilot.discovery.scheduler","applypilot.discovery.dice_details")]
             levels=[logger.level for logger in loggers]
             try:
                 for logger in loggers:

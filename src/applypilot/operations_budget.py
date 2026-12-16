@@ -8,10 +8,10 @@ import secrets
 
 DEFAULTS = {"discovery_runs": 2, "enrichment_jobs": 40, "scoring_jobs": 200,
             "material_jobs": 40, "application_attempts": 30, "review_items": 60,
-            "min_score": 8}
+            "min_score": 8, "cloud_requests": 1000, "discovery_interval_minutes": 5}
 MAXIMA = {"discovery_runs": 12, "enrichment_jobs": 500, "scoring_jobs": 1000,
           "material_jobs": 500, "application_attempts": 100, "review_items": 500,
-          "min_score": 10}
+          "min_score": 10, "cloud_requests": 1000, "discovery_interval_minutes": 60}
 
 
 def settings(cfg=None):
@@ -23,7 +23,7 @@ def settings(cfg=None):
     if not isinstance(opts, dict) or set(opts) - set(DEFAULTS):
         raise ValueError("Unknown operations settings")
     for key,value in opts.items():
-        if type(value) is not int or not (1 if key in ("min_score","review_items") else 0) <= value <= MAXIMA[key]:
+        if type(value) is not int or not (1 if key in ("min_score","review_items","discovery_interval_minutes") else 0) <= value <= MAXIMA[key]:
             raise ValueError("Invalid operations setting: " + key)
         result[key] = value
     return result
@@ -57,11 +57,11 @@ def initialize(conn):
 
 
 def reserve_in_transaction(conn, kind, amount, maximum, date=None):
-    """Caller must hold BEGIN IMMEDIATE. Never oversubscribe."""
+    """Caller holds BEGIN IMMEDIATE. None means accounting only; finite limits are enforced."""
     date = date or day()
     used = conn.execute("SELECT used FROM jobgetter_daily_budget WHERE day=? AND kind=?",
                         (date,kind)).fetchone()
-    count = max(0,min(amount,maximum-(used[0] if used else 0)))
+    count = max(0,amount if maximum is None else min(amount,maximum-(used[0] if used else 0)))
     if count:
         conn.execute("""INSERT INTO jobgetter_daily_budget VALUES(?,?,?)
             ON CONFLICT(day,kind) DO UPDATE SET used=used+excluded.used""", (date,kind,count))
@@ -91,7 +91,7 @@ def start_stage(conn, run_id, date, kind, maximum, amount):
     try:
         count=reserve_in_transaction(conn,kind,amount,maximum,date)
         conn.execute("""INSERT INTO jobgetter_operation_stages(run_id,stage,state,reserved,started)
-            VALUES(?,?,?,?,?)""",(run_id,kind,"running" if count else "budget_exhausted",count,stamp()))
+            VALUES(?,?,?,?,?)""",(run_id,kind,"running" if count else "disabled" if maximum is None else "budget_exhausted",count,stamp()))
         conn.commit()
         return count
     except BaseException:
@@ -126,8 +126,47 @@ def usage(conn,cfg=None,date=None):
     limits=settings(cfg)
     date=date or day()
     used={row[0]:row[1] for row in conn.execute("SELECT kind,used FROM jobgetter_daily_budget WHERE day=?",(date,))}
-    return {k:{"used":used.get(k,0),"limit":v,"remaining":max(0,v-used.get(k,0))}
-            for k,v in limits.items() if k not in ("review_items","min_score")}
+    # Keep daily counters for reporting; only actual application authorization
+    # retains a hard local-calendar-day limit. Zero disables a work stage.
+    return {k:{"used":used.get(k,0),
+               "limit":v if k=="application_attempts" or v==0 else None,
+               "remaining":max(0,v-used.get(k,0)) if k=="application_attempts" or v==0 else None,
+               "enabled":v>0,"run_limit":v}
+            for k,v in limits.items() if k not in ("review_items","min_score","cloud_requests","discovery_interval_minutes")}
+
+def scoring_activity(conn,date=None):
+    """Distinguish validated assessments, failures and unsettled reservations."""
+    date=date or day()
+    result={"successful":0,"failed":0,"unclassified":0,"in_flight":0,
+            "interrupted":0,"cloud_requests":0,"local_requests":0,"routes_known":0}
+    for row in conn.execute("""SELECT s.state,s.reserved,s.actual,s.detail FROM jobgetter_operation_stages s
+        JOIN jobgetter_operation_runs r ON r.id=s.run_id WHERE r.day=? AND s.stage='scoring_jobs'""",(date,)):
+        state,reserved,actual,raw=row
+        if state=="running":
+            result["in_flight"]+=reserved
+            continue
+        if state=="interrupted":
+            result["interrupted"]+=reserved
+            continue
+        try:
+            detail=json.loads(raw or "{}")
+            if not isinstance(detail,dict):
+                detail={}
+        except (ValueError,TypeError):
+            detail={}
+        total=actual or 0
+        good=detail.get("scored",0)
+        bad=detail.get("errors",0)
+        if type(good) is not int or type(bad) is not int or min(good,bad)<0 or good+bad>total:
+            good=bad=0
+        result["successful"]+=good
+        result["failed"]+=bad
+        result["unclassified"]+=total-good-bad
+        if "cloud_requests" in detail and "local_requests" in detail:
+            result["cloud_requests"]+=detail["cloud_requests"]
+            result["local_requests"]+=detail["local_requests"]
+            result["routes_known"]+=total
+    return result
 
 
 @contextmanager

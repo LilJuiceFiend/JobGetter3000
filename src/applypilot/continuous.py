@@ -14,10 +14,10 @@ MAX_WAIT=300
 
 def run(stop_requested,wait,notify,progress,update=lambda _:None,
         clock=time.monotonic,config=load_search_config,connection=init_db,run_cycle=operations.run):
-    """Each cycle uses the normal durable budgets and process lock.
+    """Each cycle uses bounded batches, durable accounting and the process lock.
 
     Wait is interruptible by the GUI stop/wake event. Cooldowns are session-local;
-    provider-specific pauses and daily reservations remain durable. No network
+    provider-specific pauses and usage records remain durable. No network
     work is repeated immediately after an error or an empty cycle.
     """
     next_due={k:0.0 for k in ORDER}
@@ -37,24 +37,23 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
         today=budget.day()
         if day!=today:
             if day is not None:
-                notify("New local calendar day; daily allowances renewed.")
+                notify("New local calendar day; daily usage reporting renewed.")
                 progress()
             day=today
-            next_due={k:0.0 for k in ORDER}
-            cooling.clear()
+            # Midnight changes reporting only; never clear cooldowns.
         usage=budget.usage(conn,cfg,day)
         now=clock()
-        ready=[k for k in ORDER if usage[k]["remaining"]>0 and next_due[k]<=now]
+        ready=[k for k in ORDER if usage[k]["enabled"] and next_due[k]<=now]
         if not ready:
-            possible=[next_due[k]-now for k in ORDER if usage[k]["remaining"]>0]
+            possible=[next_due[k]-now for k in ORDER if usage[k]["enabled"]]
             delay=max(1,min(MAX_WAIT,min(possible) if possible else MAX_WAIT))
-            reason="Waiting for available work" if possible else "Daily allowances exhausted or disabled; waiting for the next local day"
+            reason="Waiting for available work" if possible else "All work stages disabled; waiting for settings changes"
             update({"phase":"waiting","reason":reason,"next_check_seconds":round(delay),"cycles":cycles,"attempts":dict(totals)})
             notify(reason+" (next check in "+str(round(delay))+"s).")
             woken=wait(delay)
             if woken and not stop_requested():
                 # New review decisions may make material work available. Do not
-                # override error backoff, discovery interval or daily limits.
+                # override error backoff, discovery interval or disabled stages.
                 wake_review()
             continue
         cycles+=1
@@ -81,7 +80,11 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
             else:
                 cooling.discard(k)
                 if k=="discovery_runs":
-                    next_due[k]=clock()+DISCOVERY
+                    next_due[k]=clock()+60*budget.settings(cfg)["discovery_interval_minutes"]
+                elif k=="enrichment_jobs" and result.get("enriched",0)>0:
+                    next_due[k]=clock()
+                    if "scoring_jobs" not in cooling:
+                        next_due["scoring_jobs"]=clock()
                 elif actual==0:
                     next_due[k]=clock()+IDLE
                 else:

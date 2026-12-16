@@ -72,7 +72,7 @@ def test_review_decisions_bound_to_posting(db,approved,tmp_path):
     assert r.queue(db,8,60,root,tmp_path/"missing")["shown"]==1
 
 
-def test_daily_runner_resumes_budget_and_never_submits(db,approved,tmp_path):
+def test_one_shot_runner_has_no_daily_ceiling_and_never_submits(db,approved,tmp_path):
     calls=[]
     def stage(kind,actual):
         def run(n):
@@ -88,7 +88,9 @@ def test_daily_runner_resumes_budget_and_never_submits(db,approved,tmp_path):
     assert path.is_file() and "never performed" in report["application_execution"]
     assert report["applications"]["counts"]=={}
     second,_=operations.run(**kwargs)
-    assert len(calls)==4 and all(s["state"]=="budget_exhausted" for s in second["stages"].values())
+    assert len(calls)==8 and all(s["state"]=="complete" for s in second["stages"].values())
+    assert second["budgets"]["scoring_jobs"]["used"]==2
+    assert second["budgets"]["scoring_jobs"]["limit"] is None
     assert len(list((tmp_path/"ops"/"reports").glob("*.json")))==3
 
 

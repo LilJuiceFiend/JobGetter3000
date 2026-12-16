@@ -5,6 +5,7 @@ Existing Dice listing URLs carry the GUID; never use Dice's internal id.
 """
 import asyncio
 import json
+import logging
 import re
 import time
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from applypilot.discovery.public_ats import plain
 
 GUID=re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 ENDPOINT="https://mcp.dice.com/mcp"
+log=logging.getLogger(__name__)
 
 def guid_for(job):
     if job.get("site")!="dice":
@@ -30,6 +32,8 @@ def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_dice_detail_requests (
         job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, guid TEXT NOT NULL,
         status TEXT NOT NULL, requested_at REAL NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_dice_detail_events (
+        job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, message TEXT NOT NULL)""")
 
 def state(conn,job):
     row=conn.execute("SELECT status,posting_sha256 FROM jobgetter_dice_detail_requests WHERE job_url=?",(job["url"],)).fetchone()
@@ -61,6 +65,7 @@ def request(conn,url,expected):
         WHERE jobgetter_dice_detail_requests.status<>'queued' OR
               jobgetter_dice_detail_requests.posting_sha256<>excluded.posting_sha256""",
         (url,expected,guid_for(job),"queued",time.time()))
+    conn.execute("DELETE FROM jobgetter_dice_detail_events WHERE job_url=?",(url,))
     conn.commit()
 
 def pending(conn):
@@ -145,6 +150,7 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
         if not current or posting_hash(dict(current))!=posting_hash(job) or not eligible(conn,dict(current)):
             continue
         stats["attempted"]+=1
+        log.info("Dice detail: fetching %s",str(job.get("title") or "")[:120])
         try:
             description=fetcher(guid_for(job))
             if not isinstance(description,str) or not 80<=len(description.strip())<=60000:
@@ -154,8 +160,15 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
             if current and posting_hash(dict(current))==posting_hash(job) and eligible(conn,dict(current)):
                 conn.execute("""UPDATE jobs SET full_description=?,description=?,detail_scraped_at=?,detail_error=NULL
                     WHERE url=?""",(description.strip(),description.strip()[:500],stamp(),job["url"]))
-                conn.execute("DELETE FROM jobgetter_dice_detail_requests WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job)))
+                current=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone())
+                digest=posting_hash(current)
+                conn.execute("UPDATE jobgetter_dice_detail_requests SET status='fetched',posting_sha256=? WHERE job_url=?",(digest,job["url"]))
+                conn.execute("""INSERT INTO jobgetter_rescore_requests VALUES(?,?,?) ON CONFLICT(job_url)
+                    DO UPDATE SET posting_sha256=excluded.posting_sha256,requested_at=excluded.requested_at""",(job["url"],digest,stamp()))
+                log.info("Dice detail: description saved; assessment queued")
                 stats["enriched"]+=1
+            else:
+                conn.execute("UPDATE jobgetter_dice_detail_requests SET status='superseded' WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job)))
             conn.commit()
         except Exception as exc:
             conn.rollback()
@@ -171,6 +184,9 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
                 stack.extend(getattr(e,"exceptions",()))
                 response=getattr(e,"response",None)
                 restricted=restricted or getattr(response,"status_code",None) in (401,403,429)
+            reason="Provider access restricted or rate limited" if restricted else type(exc).__name__
+            conn.execute("INSERT OR REPLACE INTO jobgetter_dice_detail_events VALUES(?,?,?)",(job["url"],posting_hash(job),reason))
+            log.warning("Dice detail: request failed (%s)",reason)
             if restricted:
                 conn.execute("""INSERT INTO discovery_provider_pause VALUES('dice',?) ON CONFLICT(provider)
                     DO UPDATE SET until=MAX(until,excluded.until)""",(time.time()+86400,))
@@ -179,3 +195,65 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
         if not stop_requested():
             sleep(1)
     return stats
+
+
+def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled=True,limit=100):
+    """Keep explicitly selected jobs visible after the incomplete listing disappears."""
+    from applypilot import availability
+    from applypilot.operations_budget import day
+    from applypilot.scoring import retry
+    retry.initialize(conn)
+    pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider='dice'").fetchone()
+    paused=bool(pause and pause[0]>time.time())
+    result=[]
+    rows=conn.execute("""SELECT j.*,r.status AS request_status,r.posting_sha256 AS request_hash,
+        e.message AS request_error FROM jobgetter_dice_detail_requests r JOIN jobs j ON j.url=r.job_url
+        LEFT JOIN jobgetter_dice_detail_events e ON e.job_url=r.job_url AND e.posting_sha256=r.posting_sha256
+        ORDER BY r.requested_at DESC LIMIT ?""",(limit,)).fetchall()
+    # Older releases deleted successful requests. Do not infer selection history.
+    if len(rows)<limit:
+        rows += conn.execute("""SELECT j.*,NULL AS request_status,NULL AS request_hash,NULL AS request_error
+            FROM jobs j LEFT JOIN jobgetter_dice_detail_requests r ON r.job_url=j.url
+            WHERE r.job_url IS NULL AND j.site='dice' AND COALESCE(j.full_description,'')<>''
+            AND j.fit_score IS NULL AND j.applied_at IS NULL ORDER BY j.detail_scraped_at DESC LIMIT ?""",
+            (limit-len(rows),)).fetchall()
+    for row in rows:
+        job=dict(row)
+        digest=posting_hash(job)
+        status=job["request_status"]
+        decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],digest)).fetchone()
+        if job.get("applied_at"):
+            label="Applied"
+        elif availability.closed(conn,job):
+            label="Posting closed"
+        elif decision and decision[0]=="dismiss":
+            label="Rejected"
+        elif job.get("jobgetter_state") in ("reject","duplicate","protected"):
+            label="Excluded: "+job["jobgetter_state"]
+        elif decision and decision[0]=="defer" and decision[1] and decision[1]>day():
+            label="Deferred"
+        elif job.get("full_description"):
+            if job.get("fit_score") is not None:
+                label="Scored; eligible for review" if job["fit_score"]>=min_score else "Scored below review threshold"
+            elif not scoring_enabled:
+                label="Description saved; scoring disabled"
+            elif not retry.due(conn,[job]):
+                label="Description saved; scoring retry cooldown"
+            else:
+                label="Description saved; awaiting scoring"
+        elif digest!=job["request_hash"] or status=="superseded":
+            label="Posting changed; select again"
+        elif status=="failed":
+            label="Retrieval failed: "+(job["request_error"] or "reason not recorded")
+        elif not enabled:
+            label="Queued; Dice disabled"
+        elif not enrichment_enabled:
+            label="Queued; enrichment disabled"
+        elif paused:
+            label="Queued; Dice provider cooldown"
+        else:
+            label="Queued; awaiting worker"
+        result.append({k:job.get(k) for k in ("url","title","site","company","location","salary","fit_score")}|
+            {"posting_hash":digest,"status":label,"has_description":bool(job.get("full_description")),"legacy":status is None,
+             "can_retry":not paused and enabled and enrichment_enabled and status in ("failed","superseded","queued") and (status!="queued" or digest!=job["request_hash"]) and eligible(conn,job)})
+    return result
