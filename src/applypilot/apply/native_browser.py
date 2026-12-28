@@ -8,6 +8,7 @@ import re
 from urllib.parse import urljoin, urlsplit
 
 from applypilot.apply.approved_answers import answer, label_key, NEVER
+from applypilot.apply.receipt import observation
 from applypilot.apply.safe_routes import exact_form_action, same_origin, route_for
 from applypilot.materials_claims import canonical, sha
 
@@ -163,12 +164,22 @@ def confirmation_url(url, route):
     return path in {base,base+"/apply",base+"/thanks",base+"/thank-you",base+"/confirmation",base+"/apply/thanks",base+"/apply/confirmation"}
 
 
-def confirmation(snapshot):
-    if snapshot.get("challenge") or ERROR_TEXT.search(snapshot.get("text","")):
-        return False
+def confirmation_marker(snapshot):
+    if (snapshot.get("challenge") or snapshot.get("frameCount")
+            or CHALLENGE_TEXT.search(snapshot.get("text",""))
+            or ERROR_TEXT.search(snapshot.get("text",""))):
+        return None
     if any(f["visible"] for f in snapshot["forms"]):
-        return False
-    return any(SUCCESS.fullmatch(" ".join(h.split())) for h in snapshot.get("headings",[]))
+        return None
+    for heading in snapshot.get("headings",[]):
+        normalized = " ".join(heading.split()).casefold()
+        if SUCCESS.fullmatch(normalized):
+            return sha(normalized.encode("utf-8"))
+    return None
+
+
+def confirmation(snapshot):
+    return bool(confirmation_marker(snapshot))
 
 
 class NativeBrowser:
@@ -186,12 +197,16 @@ class NativeBrowser:
         self.post_count=0
         self.post_status=None
         self.receipt_url=None
+        self.observation=None
+
+    def _launch_options(self):
+        return {"headless":self.headless}
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
         self.manager=sync_playwright().start()
         try:
-            self.browser=self.manager.chromium.launch(headless=self.headless)
+            self.browser=self.manager.chromium.launch(**self._launch_options())
             self.context=self.browser.new_context(java_script_enabled=False,service_workers="block",
                 accept_downloads=False, ignore_https_errors=False)
             self.context.route("**/*",self._intercept)
@@ -293,17 +308,33 @@ class NativeBrowser:
             raise ValueError("Form action changed")
 
     def submit(self, plan):
+        # A browser instance is single-use, including ambiguous attempts.
+        if self.observation is not None or self.post_count:
+            raise ValueError("Application browser already attempted submission")
         self.allow_post=True
+        expected=False
+        marker=None
+        outcome="interrupted"
         try:
             self.field(plan,plan["submit"]).click(timeout=10000)
             self.page.wait_for_load_state("domcontentloaded",timeout=20000)
             self.allow_post=False
+            outcome="unconfirmed"
             if self.receipt_url:
                 response=self.page.goto(self.receipt_url,wait_until="domcontentloaded")
                 if response is None or response.status>=400:
                     return False
-            return (self.post_count==1 and self.post_status is not None and
-                    (200<=self.post_status<300 or self.post_status in (302,303)) and
-                    confirmation_url(self.page.url,self.route) and confirmation(self.snapshot()))
+            expected=confirmation_url(self.page.url,self.route)
+            if expected:
+                marker=confirmation_marker(self.snapshot())
+            positive=(self.post_count==1 and self.post_status is not None
+                      and ((not self.receipt_url and 200<=self.post_status<300)
+                           or (self.receipt_url and self.post_status in (302,303)))
+                      and expected and bool(marker))
+            if positive:
+                outcome="confirmed_heading"
+            return positive
         finally:
             self.allow_post=False
+            self.observation=observation(self.route,count=self.post_count,status=self.post_status,
+                redirect=bool(self.receipt_url),expected_location=expected,marker=marker,outcome=outcome)
