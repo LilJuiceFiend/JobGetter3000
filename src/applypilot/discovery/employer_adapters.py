@@ -31,7 +31,7 @@ def normalize_ashby(token, data):
         yield {"url": item.get("jobUrl"), "application_url": item.get("applyUrl"),
                "title": item.get("title"), "location": loc, "salary": None,
                "full_description": item.get("descriptionPlain") or plain(item.get("descriptionHtml")),
-               "site": "ashby:" + token}
+               "site": "ashby:" + token, "posted_at": item.get("publishedAt")}
 
 
 def normalize_bamboo(token, data):
@@ -82,7 +82,7 @@ def workday(client, token, cfg, attempt, policy, existing, sleep):
                 continue
             job = {"url": host + "/" + site + path, "title": item.get("title"),
                    "location": item.get("locationsText"), "salary": None,
-                   "site": "workday:" + token, "full_description": "", "listing_only": True}
+                   "site": "workday:" + token, "full_description": "", "listing_only": True, "posted_at": item.get("postedOn")}
             if item.get("remoteType") and "remote" in item["remoteType"].lower():
                 job["location"] = (job["location"] or "") + " Remote"
             if not suitable(job, policy):
@@ -95,6 +95,7 @@ def workday(client, token, cfg, attempt, policy, existing, sleep):
                 info = get_json(client, api + path)["jobPostingInfo"]
                 details += 1
                 job["full_description"] = plain(info.get("jobDescription"))
+                job["posted_at"] = info.get("postedOn") or job.get("posted_at")
                 if info.get("externalUrl"):
                     job["application_url"] = info["externalUrl"]
             jobs.append(job)
@@ -118,7 +119,7 @@ def smartrecruiters(client, token, policy, existing, sleep):
         if loc.get("remote"):
             location += " Remote"
         job = {"url": f"https://jobs.smartrecruiters.com/{token}/{id_}", "title": item.get("name"),
-               "location": location, "salary": None, "site": "smartrecruiters:" + token,
+               "location": location, "salary": None, "site": "smartrecruiters:" + token, "posted_at": item.get("releasedDate"),
                "full_description": "", "listing_only": True}
         if not suitable(job, policy):
             continue

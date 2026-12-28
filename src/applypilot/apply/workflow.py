@@ -38,8 +38,8 @@ def job_for(conn, url):
 
 
 def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
-    from applypilot.availability import closed
-    if closed(conn,job) or job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
+    from applypilot.availability import inactive
+    if inactive(conn,job) or job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
         raise ValueError("Job closed or has protected application status")
     if (job.get("fit_score") or 0)<min_score or job.get("jobgetter_state") in ("reject","duplicate"):
         raise ValueError("Job below threshold or filtered")

@@ -27,8 +27,11 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         return {"actual":int(bool(r["attempted"])),"errors":r["errors"],
                 "attempted":r["attempted"],"succeeded":r["succeeded"],"new":r["new"],"filtered":r["filtered"],
                 "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"]}
+    def verification(n):
+        from applypilot.listing_verification import process
+        return process(conn,cfg,n,stop_requested=stop_requested,progress=progress)
     def enrichment(n):
-        triage(conn)
+        triage(conn,cfg=cfg)
         return enrich(conn,n,stop_requested=stop_requested,progress=progress)
     def scoring(n):
         r=run_scoring(limit=n,stop_requested=stop_requested,progress=progress)
@@ -38,8 +41,8 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         ledger.initialize(conn)
         from applypilot.materials import posting_hash
         def allowed(job):
-            from applypilot.availability import closed
-            if closed(conn,job) or ledger.find_conflict(conn,job):
+            from applypilot.availability import inactive
+            if inactive(conn,job) or ledger.find_conflict(conn,job):
                 return False
             row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                              (job["url"],posting_hash(job))).fetchone()
@@ -47,7 +50,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         r=run_materials(opts["min_score"],n,conn,job_filter=allowed,
                         manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress,creative=True)
         return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
-    return {"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
+    return {"verification_jobs":verification,"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 
 
 def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answer_root=None):
@@ -67,6 +70,8 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
     if last:
         import json
         coverage["latest_discovery_run"]=json.loads(last[0])
+    from applypilot.lifecycle import sweep
+    sweep(conn,cfg)
     stats=get_stats(conn)
     from applypilot.discovery.quality import source_yield
     coverage["inventory_yield"]=source_yield(conn,opts["min_score"])
@@ -79,7 +84,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
             "stages":stages,"budgets":budget.usage(conn,cfg,date),
             "scoring_activity":activity,
             "inventory":{k:stats.get(k,0) for k in ("total","with_description","scored","pending_detail","unscored","score_ready","needs_description","excluded_unscored","applied","material_records","legacy_tailored")},
-            "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root),
+            "review":review.queue(conn,opts["min_score"],opts["review_items"],material_root,answer_root,cfg=cfg),
             "applications":ledger.report(conn),"discovery":coverage,
             "application_execution":"never performed by daily runner"}
 
@@ -90,7 +95,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
         raise ValueError("Set JOBGETTER_ROUTING=1")
     cfg=cfg if cfg is not None else load_search_config()
     opts=budget.settings(cfg)
-    all_stages=("discovery_runs","enrichment_jobs","scoring_jobs","material_jobs")
+    all_stages=("discovery_runs","verification_jobs","enrichment_jobs","scoring_jobs","material_jobs")
     if stage_order is not None:
         if not stage_order or len(set(stage_order))!=len(stage_order) or not set(stage_order)<=set(all_stages):
             raise ValueError("Invalid stage order")
@@ -108,7 +113,9 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
         try:
             using_default = stages is None
             stages=stages if stages is not None else default_stages(conn,cfg,opts,stop_requested,progress)
-            for kind in (stage_order if stage_order is not None else ("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else all_stages):
+            from applypilot.lifecycle import sweep
+            sweep(conn,cfg)
+            for kind in (stage_order if stage_order is not None else ("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else tuple(k for k in all_stages if k in stages)):
                 if stop_requested():
                     state="stopped"
                     notify("Stopped between stages; completed work retained.")

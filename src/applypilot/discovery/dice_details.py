@@ -45,7 +45,7 @@ def eligible(conn,job):
     from applypilot.operations_budget import day
     if not guid_for(job) or job.get("full_description") or job.get("fit_score") is not None or job.get("applied_at") or job.get("apply_status") is not None or job.get("tailored_resume_path") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed"):
         return False
-    if availability.closed(conn,job) or ledger.find_conflict(conn,job):
+    if availability.inactive(conn,job) or ledger.find_conflict(conn,job):
         return False
     row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job))).fetchone()
     return not (row and (row[0]=="dismiss" or (row[0]=="defer" and row[1] and row[1]>day())))
@@ -226,6 +226,8 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
             label="Applied"
         elif availability.closed(conn,job):
             label="Posting closed"
+        elif job.get("archived_at"):
+            label="Archived; revalidate from review archive"
         elif decision and decision[0]=="dismiss":
             label="Rejected"
         elif job.get("jobgetter_state") in ("reject","duplicate","protected"):

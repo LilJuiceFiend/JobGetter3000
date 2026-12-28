@@ -122,7 +122,7 @@ def record(conn,job,expected,state,note=""):
     if state in ("interview_requested","employer_rejected","offer_received","employer_response"):
         if not job.get("applied_at"):
             raise ValueError("Record actual application first")
-    elif availability.closed(conn,job) or ledger.find_conflict(conn,job) or job.get("jobgetter_state") in ("closed","duplicate","reject"):
+    elif availability.inactive(conn,job) or ledger.find_conflict(conn,job) or job.get("jobgetter_state") in ("closed","duplicate","reject"):
         raise ValueError("Posting is closed or protected")
     initialize(conn)
     conn.execute("INSERT INTO jobgetter_handoff_events(job_url,posting_sha256,state,note,at) VALUES(?,?,?,?,?)",
@@ -138,7 +138,7 @@ def open_folder(path):
 def begin(conn,root,job,expected,bid,answer_root,policy):
     from applypilot import operations_review as review,availability
     from applypilot.apply import ledger
-    if expected!=posting_hash(job) or availability.closed(conn,job) or ledger.find_conflict(conn,job):
+    if expected!=posting_hash(job) or availability.inactive(conn,job) or ledger.find_conflict(conn,job):
         raise ValueError("Posting changed or protected")
     url=job.get("application_url") or job["url"]
     if not https_parts(url):

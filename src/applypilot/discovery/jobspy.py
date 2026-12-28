@@ -182,6 +182,8 @@ def store_jobspy_results(conn: sqlite3.Connection, df, source_label: str) -> tup
             if company and company.strip():
                 conn.execute("UPDATE jobs SET company=? WHERE url=? AND COALESCE(company,'')=''",(company,url))
             existing += 1
+        from applypilot.lifecycle import observe
+        observe(conn,url,row.get("date_posted"))
 
     conn.commit()
     return new, existing

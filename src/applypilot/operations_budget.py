@@ -8,10 +8,19 @@ import secrets
 
 DEFAULTS = {"discovery_runs": 2, "enrichment_jobs": 40, "scoring_jobs": 200,
             "material_jobs": 40, "application_attempts": 30, "review_items": 60,
-            "min_score": 8, "cloud_requests": 1000, "discovery_interval_minutes": 5}
+            "min_score": 8, "cloud_requests": 1000, "discovery_interval_minutes": 5,
+            "verification_jobs": 5, "fresh_hours": 24, "fresh_days": 7, "aging_days": 14,
+            "stale_days": 30, "archive_days": 60, "verified_days": 7, "old_verified_days": 3,
+            "fresh_boost_tenths": 15}
 MAXIMA = {"discovery_runs": 12, "enrichment_jobs": 500, "scoring_jobs": 1000,
           "material_jobs": 500, "application_attempts": 100, "review_items": 500,
-          "min_score": 10, "cloud_requests": 1000, "discovery_interval_minutes": 60}
+          "min_score": 10, "cloud_requests": 1000, "discovery_interval_minutes": 60,
+          "verification_jobs": 20, "fresh_hours": 72, "fresh_days": 30, "aging_days": 60,
+          "stale_days": 180, "archive_days": 365, "verified_days": 30, "old_verified_days": 30,
+          "fresh_boost_tenths": 30}
+
+LIFECYCLE_KEYS = {"fresh_hours","fresh_days","aging_days","stale_days","archive_days",
+                  "verified_days","old_verified_days","fresh_boost_tenths"}
 
 
 def settings(cfg=None):
@@ -23,9 +32,14 @@ def settings(cfg=None):
     if not isinstance(opts, dict) or set(opts) - set(DEFAULTS):
         raise ValueError("Unknown operations settings")
     for key,value in opts.items():
-        if type(value) is not int or not (1 if key in ("min_score","review_items","discovery_interval_minutes") else 0) <= value <= MAXIMA[key]:
+        if type(value) is not int or not (1 if key in ("min_score","review_items","discovery_interval_minutes",*(LIFECYCLE_KEYS-{"fresh_boost_tenths"})) else 0) <= value <= MAXIMA[key]:
             raise ValueError("Invalid operations setting: " + key)
         result[key] = value
+    if not (result["fresh_hours"] <= 24*result["fresh_days"] < 24*result["aging_days"]
+            < 24*result["stale_days"] < 24*result["archive_days"]):
+        raise ValueError("Freshness thresholds must increase")
+    if result["old_verified_days"] > result["verified_days"]:
+        raise ValueError("Old verification window cannot exceed stale verification window")
     return result
 
 
@@ -132,7 +146,7 @@ def usage(conn,cfg=None,date=None):
                "limit":v if k=="application_attempts" or v==0 else None,
                "remaining":max(0,v-used.get(k,0)) if k=="application_attempts" or v==0 else None,
                "enabled":v>0,"run_limit":v}
-            for k,v in limits.items() if k not in ("review_items","min_score","cloud_requests","discovery_interval_minutes")}
+            for k,v in limits.items() if k not in ("review_items","min_score","cloud_requests","discovery_interval_minutes") and k not in LIFECYCLE_KEYS}
 
 def scoring_activity(conn,date=None):
     """Distinguish validated assessments, failures and unsettled reservations."""

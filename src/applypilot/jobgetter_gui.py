@@ -451,12 +451,35 @@ def create_app(token,port,controller=None):
 
     @app.post("/api/availability")
     def availability_write(body:dict):
-        from applypilot import availability
-        if body.get("confirmed") is not True or body.get("action") not in ("close","reopen"):
+        from applypilot import availability,lifecycle,listing_verification
+        from applypilot.materials import posting_hash
+        command=body.get("action")
+        if body.get("confirmed") is not True or command not in ("close","reopen","expire","revalidate","confirm_active"):
             raise ValueError("Confirm availability")
         def action(conn):
-            availability.set_closed(conn,body["url"],body.get("posting_hash"),restore=body["action"]=="reopen")
-            return {"status":"posting_reopened" if body["action"]=="reopen" else "posting_closed"}
+            if command in ("close","reopen"):
+                availability.set_closed(conn,body["url"],body.get("posting_hash"),restore=command=="reopen")
+                return {"status":"posting_reopened" if command=="reopen" else "posting_closed"}
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                job=workflow.job_for(conn,body["url"])
+                if posting_hash(job)!=body.get("posting_hash"):
+                    raise ValueError("Posting changed; review again")
+                if command=="expire":
+                    lifecycle.archive(conn,job)
+                    status="posting_archived"
+                elif command=="revalidate":
+                    status=listing_verification.request(conn,job,load_search_config() or {})
+                else:
+                    if availability.closed(conn,job):
+                        raise ValueError("Reopen confirmed-closed postings separately")
+                    lifecycle.mark_active(conn,job["url"],budget.stamp(),manual=True,seen=False)
+                    status="posting_confirmed_active"
+                conn.commit()
+                return {"status":status}
+            except BaseException:
+                conn.rollback()
+                raise
         return ctl.short_action("availability",action) or {"status":"started"}
 
     @app.post("/api/regenerate")
@@ -469,7 +492,7 @@ def create_app(token,port,controller=None):
             workflow.setup(conn)
             review.initialize(conn)
             job=workflow.job_for(conn,body["url"])
-            if availability.closed(conn,job) or posting_hash(job)!=body.get("posting_hash") or ledger.find_conflict(conn,job):
+            if availability.inactive(conn,job) or posting_hash(job)!=body.get("posting_hash") or ledger.find_conflict(conn,job):
                 raise ValueError("Job closed, changed or protected")
             if not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","closed"):
                 raise ValueError("Posting is not eligible")

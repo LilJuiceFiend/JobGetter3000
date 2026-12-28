@@ -353,6 +353,8 @@ def store_results(conn: sqlite3.Connection, jobs: list[dict], employers: dict) -
             new += 1
         except sqlite3.IntegrityError:
             existing += 1
+        from applypilot.lifecycle import observe
+        observe(conn,url,job.get("posted_at"))
 
     conn.commit()
     return new, existing

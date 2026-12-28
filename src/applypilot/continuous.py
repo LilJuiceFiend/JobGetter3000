@@ -5,8 +5,8 @@ from applypilot import operations, operations_budget as budget
 from applypilot.config import load_search_config
 from applypilot.database import init_db
 
-ORDER=("material_jobs","scoring_jobs","enrichment_jobs","discovery_runs")
-CAPS={"material_jobs":3,"scoring_jobs":20,"enrichment_jobs":10,"discovery_runs":1}
+ORDER=("verification_jobs","material_jobs","scoring_jobs","enrichment_jobs","discovery_runs")
+CAPS={"verification_jobs":5,"material_jobs":3,"scoring_jobs":20,"enrichment_jobs":10,"discovery_runs":1}
 IDLE=120
 ERROR=900
 DISCOVERY=300
@@ -26,7 +26,7 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
     totals={k:0 for k in ORDER}
     day=None
     def wake_review():
-        for k in ("material_jobs","scoring_jobs","enrichment_jobs"):
+        for k in ("verification_jobs","material_jobs","scoring_jobs","enrichment_jobs"):
             if k not in cooling:
                 next_due[k]=min(next_due[k],clock())
 
@@ -81,6 +81,8 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
                 cooling.discard(k)
                 if k=="discovery_runs":
                     next_due[k]=clock()+60*budget.settings(cfg)["discovery_interval_minutes"]
+                elif k=="verification_jobs":
+                    next_due[k]=clock()+max(60,IDLE)
                 elif k=="enrichment_jobs" and result.get("enriched",0)>0:
                     next_due[k]=clock()
                     if "scoring_jobs" not in cooling:
