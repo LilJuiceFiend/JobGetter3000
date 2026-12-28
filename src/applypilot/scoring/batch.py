@@ -81,8 +81,20 @@ def score_batch(router, resume, summary, jobs, policy=None, career_data=None, fe
         local[1]["content"]=json.dumps(payload,ensure_ascii=False)
         cloud=None
     results, model = router.complete("score", local, cloud, validate, max_tokens=4096 if policy is not None else 2048)
-    for result in results:
+    for job, result in zip(jobs, results, strict=True):
         result["model"] = model
+        if policy is not None:
+            from applypilot.autonomy import SCORING_VERSION, candidate_context, policy_hash
+            from applypilot.materials import posting_hash
+            from applypilot.materials_claims import canonical, sha
+            route = getattr(router, "last_route", None)
+            payload = local if route == "local" else cloud
+            result["provenance"] = {
+                "version": SCORING_VERSION, "route": route,
+                "candidate": candidate_context(resume, summary, career_data, route),
+                "policy": policy_hash(policy), "posting": posting_hash(job),
+                "input_sha256": sha(canonical(payload)),
+            }
         if examples and getattr(router,"last_route",None)=="local":
             result["reasoning"] += "\nPrivate preference examples supplied to local model (not proof of use)."
         if career_data and getattr(router,"last_route",None)=="local" and facts:

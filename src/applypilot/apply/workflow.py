@@ -114,11 +114,11 @@ def refresh(conn, url, answer_data, client=None):
             (id INTEGER PRIMARY KEY, job_url TEXT, snapshot TEXT, at TEXT)""")
         conn.execute("INSERT INTO jobgetter_posting_history(job_url,snapshot,at) VALUES(?,?,?)",
                      (job["url"],canonical({k:job.get(k) for k in ("title","location","salary",
-                      "full_description","application_url","fit_score","score_reasoning","scored_at",
+                      "full_description","application_url","fit_score","score_reasoning","scored_at","fit_basis_points","fit_provenance",
                       "tailored_resume_path","cover_letter_path","tailor_attempts","cover_attempts")}).decode(),
                       ledger.now()))
         conn.execute("""UPDATE jobs SET title=?,location=?,salary=?,full_description=?,description=?,
-            application_url=?,detail_scraped_at=?,detail_error=NULL,fit_score=NULL,score_reasoning=NULL,scored_at=NULL,
+            application_url=?,detail_scraped_at=?,detail_error=NULL,fit_score=NULL,score_reasoning=NULL,scored_at=NULL,fit_basis_points=NULL,fit_provenance=NULL,
             tailored_resume_path=NULL,cover_letter_path=NULL,jobgetter_state=NULL,jobgetter_reason=NULL
             WHERE url=?""",(live["title"],live["location"],live["salary"],live["full_description"],
                            live["full_description"][:500],live.get("application_url") or live["url"],ledger.now(),job["url"]))

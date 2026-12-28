@@ -105,6 +105,9 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     lifecycle.sweep(conn,cfg)
     life_opts=lifecycle.settings(cfg)
     policy=load_policy()
+    from applypilot import autonomy
+    autonomy_opts=autonomy.load_settings(cfg)
+    autonomy_context=autonomy.current_context(conn)
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
     ranked=[(job,preferences.rank(job,model),lifecycle.freshness(job,opts=life_opts)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
     ranked.sort(key=lambda pair: (-(pair[1]["priority"]+pair[2]["adjustment"]),-datetime_key(pair[2]["posted_at"] or pair[0].get("discovered_at"))))
@@ -151,6 +154,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
         result.append({"url":job["url"],"application_url":job.get("application_url"),
                            "title":job.get("title"),"site":job.get("site"),"company":job.get("company"),
                            "score":job.get("fit_score"),"location":job.get("location"),
+                           "autonomy":autonomy.safe_evaluate(conn,job,autonomy_opts,policy,autonomy_context),
                            "salary":job.get("salary"),"state":state,"reason":reason,
                            "discovered_at":job.get("discovered_at"),"freshness":fresh,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
@@ -186,7 +190,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
             continue
         missing_count+=1
         item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at","company")},
-              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy,lifecycle_opts=life_opts),"freshness":lifecycle.freshness(job,opts=life_opts),"preference":preferences.rank(job,model)}
+              "posting_hash":posting_hash(job),"autonomy":autonomy.safe_evaluate(conn,job,autonomy_opts,policy,autonomy_context),"approved":approved(conn,job),"preflight":signals(job,cfg,policy,lifecycle_opts=life_opts),"freshness":lifecycle.freshness(job,opts=life_opts),"preference":preferences.rank(job,model)}
         if dice_details.guid_for(job) and dice_details.eligible(conn,job):
             status=dice_details.state(conn,job) or "available"
             item["dice_details"]=status

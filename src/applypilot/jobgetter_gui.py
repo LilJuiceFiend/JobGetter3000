@@ -217,7 +217,7 @@ def create_app(token,port,controller=None):
             if ledger.find_conflict(conn,job):
                 raise ValueError("Posting is protected")
             was_approved=review.approved(conn,job)
-            updated=conn.execute("""UPDATE jobs SET full_description=?, fit_score=NULL, score_reasoning=NULL,
+            updated=conn.execute("""UPDATE jobs SET full_description=?, fit_score=NULL, score_reasoning=NULL, fit_basis_points=NULL, fit_provenance=NULL,
                 scored_at=NULL WHERE url=? AND COALESCE(full_description,'')='' AND applied_at IS NULL
                 AND COALESCE(apply_status,'') NOT IN ('applied','in_progress')""",(text.strip(),job["url"]))
             if updated.rowcount!=1:
@@ -389,7 +389,9 @@ def create_app(token,port,controller=None):
 
     @app.get("/api/settings")
     def settings():
-        return {"values":budget.settings(),"revision":config_revision(),"maxima":budget.MAXIMA}
+        from applypilot import autonomy
+        return {"values":budget.settings(),"revision":config_revision(),"maxima":budget.MAXIMA,
+                "autonomy":autonomy.load_settings(load_search_config())}
 
     @app.post("/api/settings")
     def settings_write(body:dict):
@@ -568,6 +570,9 @@ def create_app(token,port,controller=None):
         from applypilot.materials import posting_hash
         result={k:job.get(k) for k in ("url","title","location","salary","full_description","score_reasoning","description")}
         result["posting_hash"]=posting_hash(job)
+        from applypilot import autonomy
+        from applypilot.jobgetter_policy import load_policy
+        result["autonomy"]=autonomy.safe_evaluate(conn,job,autonomy.load_settings(load_search_config()),load_policy(),autonomy.current_context(conn))
         from applypilot.discovery.quality import similar
         result["possible_duplicates"]=similar(conn,job)
         from applypilot.duplicate_matcher import employer
