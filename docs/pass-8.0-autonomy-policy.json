@@ -1,0 +1,48 @@
+{
+  "version": "8.0",
+  "status": "audit_only",
+  "unattended_submission_enabled": false,
+  "real_submission_authorized_by_this_plan": false,
+  "approved": {
+    "minimum_raw_fit_basis_points": 950,
+    "maximum_daily_applications": 50,
+    "currency": "USD",
+    "minimum_remote_annual_salary": 110000,
+    "minimum_remote_contract_hourly": 60,
+    "minimum_remote_1099_hourly": 60,
+    "allow_undisclosed_compensation": false,
+    "prioritize_postings_under_24_hours": true,
+    "remote_geography": "all_US_locations",
+    "max_reasonably_compensated_business_trips_per_year": 2,
+    "color_rules": {
+      "white": "relocation_and_regular_onsite_permitted",
+      "yellow": "relocation_permitted_onsite_requires_excellent_public_transit_no_driving",
+      "red": "no_relocation_or_regular_onsite",
+      "black": "no_relocation_or_regular_onsite"
+    },
+    "map_corrections": {
+      "New England": "generally_eligible",
+      "Long Island": "red",
+      "dense NYC metro": "red",
+      "Philadelphia": "red",
+      "DC metro": "red",
+      "Chicago": "yellow",
+      "Detroit": "red"
+    }
+  },
+  "pending_approval": {
+    "white_onsite_hourly_proposal": 65,
+    "yellow_onsite_hourly_proposal": 72,
+    "white_onsite_hourly_effective": null,
+    "yellow_onsite_hourly_effective": null,
+    "onsite_annual_salary_effective": null,
+    "transit_metric_effective": null,
+    "geographic_boundaries_effective": null
+  },
+  "source_map": {
+    "filename": "map.bmp",
+    "sha256": "48a189aedb5d1631c3bd30cad093a42c1365f721425b744f3271473d4228f3e0",
+    "storage": "candidate_private_original",
+    "corrections_take_precedence": true
+  }
+}
