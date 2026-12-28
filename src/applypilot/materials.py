@@ -206,14 +206,14 @@ def eligible_jobs(conn, min_score=8, manual_approval=None):
     # Old prepared files are not approval. Re-evaluate state without discarding
     # legacy history; applied, in-progress, and duplicate jobs remain excluded.
     from applypilot.jobgetter_policy import assess, load_policy, identity_keys
-    from applypilot.availability import closed
+    from applypilot.availability import inactive
     policy = load_policy()
     rows = [dict(row) for row in conn.execute("""SELECT * FROM jobs ORDER BY
         CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0 ELSE 1 END,
         fit_score DESC, discovered_at, url""")]
     seen = set()
     for job in rows:
-        if closed(conn,job):
+        if inactive(conn,job):
             continue
         keys = identity_keys(job)
         protected = job.get("applied_at") or job.get("apply_status") in ("applied","in_progress")
@@ -322,8 +322,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
             # rejection or changed posting must not publish stale materials.
             conn.execute("BEGIN IMMEDIATE")
             current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
-            from applypilot.availability import closed
-            if not current or closed(conn,dict(current)) or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
+            from applypilot.availability import inactive
+            if not current or inactive(conn,dict(current)) or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
                 conn.rollback()
                 stats["failed"]+=1
                 progress()

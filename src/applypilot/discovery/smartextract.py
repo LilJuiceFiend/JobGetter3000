@@ -116,6 +116,8 @@ def _store_jobs_filtered(
             new += 1
         except sqlite3.IntegrityError:
             existing += 1
+        from applypilot.lifecycle import observe
+        observe(conn,url,job.get("posted_at"))
 
     if filtered:
         log.info("Filtered %d jobs (wrong location)", filtered)

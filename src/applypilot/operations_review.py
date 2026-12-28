@@ -32,7 +32,7 @@ def decide(conn,url,decision,until=None,expected_hash=None):
     job=workflow.job_for(conn,url)
     if expected_hash is not None and posting_hash(job)!=expected_hash:
         raise ValueError("Posting changed; review again")
-    if decision=="approve" and availability.closed(conn,job):
+    if decision=="approve" and availability.inactive(conn,job):
         raise ValueError("Posting is closed")
     if decision=="approve" and expected_hash!=posting_hash(job):
         raise ValueError("Approval requires the current posting hash")
@@ -60,7 +60,7 @@ def approve_documents(conn,url,expected_hash,bundle_id,material_root=None):
     workflow.setup(conn)
     initialize(conn)
     job=workflow.job_for(conn,url)
-    if availability.closed(conn,job) or posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
+    if availability.inactive(conn,job) or posting_hash(job)!=expected_hash or not approved(conn,job) or ledger.find_conflict(conn,job):
         raise ValueError("Job approval changed")
     bundle=latest_valid(conn,material_root or root_path(),job)
     if not bundle or bundle["bundle_id"]!=bundle_id:
@@ -76,7 +76,7 @@ def documents_approved(conn,job,bundle):
         (job["url"],posting_hash(job),bundle["bundle_id"])).fetchone())
 
 
-def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
+def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None):
     workflow.setup(conn)
     initialize(conn)
     from applypilot.discovery import dice_details
@@ -100,12 +100,15 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     from applypilot.adaptive_feedback import snapshot,summary
     from applypilot.config import load_search_config
     from applypilot.jobgetter_policy import load_policy
-    cfg=load_search_config() or {}
+    cfg=cfg if cfg is not None else load_search_config() or {}
+    from applypilot import lifecycle
+    lifecycle.sweep(conn,cfg)
+    life_opts=lifecycle.settings(cfg)
     policy=load_policy()
     # Only reorder jobs already eligible under existing hard gates and fit threshold.
-    ranked=[(job,preferences.rank(job,model)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
-    ranked.sort(key=lambda pair: (-pair[1]["priority"],-datetime_key(pair[0].get("discovered_at"))))
-    for job,preference in ranked:
+    ranked=[(job,preferences.rank(job,model),lifecycle.freshness(job,opts=life_opts)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
+    ranked.sort(key=lambda pair: (-(pair[1]["priority"]+pair[2]["adjustment"]),-datetime_key(pair[2]["posted_at"] or pair[0].get("discovered_at"))))
+    for job,preference,fresh in ranked:
         counts["eligible"]+=1
         if ledger.find_conflict(conn,job):
             counts["held"]+=1
@@ -149,7 +152,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
                            "title":job.get("title"),"site":job.get("site"),"company":job.get("company"),
                            "score":job.get("fit_score"),"location":job.get("location"),
                            "salary":job.get("salary"),"state":state,"reason":reason,
-                           "discovered_at":job.get("discovered_at"),
+                           "discovered_at":job.get("discovered_at"),"freshness":fresh,
                            "bundle_id":bundle["bundle_id"] if bundle else None,
                            "material_mode":bundle["manifest"]["mode"] if bundle else None,
                            "handoff":handoffs.get(job["url"]) if handoffs.get(job["url"],{}).get("posting_sha256")==posting_hash(job) else None,
@@ -175,7 +178,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     incomplete_candidates=[]
     for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
         job=dict(row)
-        if availability.closed(conn,job):
+        if availability.inactive(conn,job):
             continue
         decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                               (job["url"],posting_hash(job))).fetchone()
@@ -183,7 +186,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
             continue
         missing_count+=1
         item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at","company")},
-              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy),"preference":preferences.rank(job,model)}
+              "posting_hash":posting_hash(job),"approved":approved(conn,job),"preflight":signals(job,cfg,policy,lifecycle_opts=life_opts),"freshness":lifecycle.freshness(job,opts=life_opts),"preference":preferences.rank(job,model)}
         if dice_details.guid_for(job) and dice_details.eligible(conn,job):
             status=dice_details.state(conn,job) or "available"
             item["dice_details"]=status
@@ -203,7 +206,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None):
     init_registry(conn)
     opts=settings(cfg)
     tracked=dice_details.tracking(conn,min_score,"dice" in available_boards(cfg),opts["enrichment_jobs"]>0,opts["scoring_jobs"]>0)
-    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
+    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 

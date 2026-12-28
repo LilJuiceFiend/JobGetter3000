@@ -66,8 +66,8 @@ def reserve(conn, job, bundle_id, route_key):
             if not row or posting_hash(dict(row)) != posting_hash(job) or row["fit_score"] != job.get("fit_score") or row["apply_status"] not in (None,"failed"):
                 raise ValueError("Job changed before reservation")
         if bundle_id is not None:
-            from applypilot.availability import closed
-            if closed(conn,job):
+            from applypilot.availability import inactive
+            if inactive(conn,job):
                 raise ValueError("Posting is closed")
         conflict = find_conflict(conn, job)
         if conflict:

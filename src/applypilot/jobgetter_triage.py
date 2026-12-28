@@ -4,11 +4,13 @@ from collections import Counter
 
 from applypilot.jobgetter_policy import assess, identity_keys, load_policy
 
-ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate', 'protected', 'closed')"
+ACTIVE_SQL = "COALESCE(jobgetter_state, '') NOT IN ('reject', 'duplicate', 'protected', 'closed') AND archived_at IS NULL"
 
 
-def triage(conn, policy=None):
+def triage(conn, policy=None, cfg=None):
     policy = policy or load_policy()
+    from applypilot.lifecycle import sweep
+    sweep(conn,cfg)
     counts = Counter()
     from applypilot.duplicates import links
     from applypilot.availability import closed
@@ -33,7 +35,7 @@ def triage(conn, policy=None):
                 continue
             if closed(conn,job):
                 conn.execute("UPDATE jobs SET jobgetter_state='closed',jobgetter_reason=? WHERE url=?",
-                             (json.dumps(["Candidate confirmed posting is closed"]),job["url"]))
+                             (job.get("jobgetter_reason") if job.get("jobgetter_state")=="closed" and job.get("jobgetter_reason") else json.dumps(["Posting closure confirmed"]),job["url"]))
                 counts["closed"]+=1
                 continue
             result = assess(job, policy)

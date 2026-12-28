@@ -133,6 +133,8 @@ def status(job,data):
         labels.append("Application held: "+attempts[url])
     if outcomes.get(url):
         labels.append(outcomes[url].replace("_"," ").capitalize())
+    if job.get("archived_at"):
+        labels.append("Archived")
     if url in closed or job.get("jobgetter_state")=="closed":
         labels.append("Posting closed")
     decision=decisions.get((url,posting_hash(job)))

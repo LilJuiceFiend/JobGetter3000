@@ -37,6 +37,6 @@ def count_deferred(conn,now=None):
     now=time.time() if now is None else now
     rows=conn.execute("""SELECT j.*,r.posting_sha256 AS retry_hash FROM jobgetter_scoring_retry r
         JOIN jobs j ON j.url=r.job_url WHERE r.next_due>? AND j.applied_at IS NULL
-        AND COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed')
+        AND COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed') AND j.archived_at IS NULL
         AND COALESCE(j.apply_status,'') IN ('','failed')""",(now,))
     return sum(posting_hash(dict(r))==r["retry_hash"] for r in rows)

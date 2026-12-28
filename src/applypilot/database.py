@@ -154,6 +154,14 @@ _ALL_COLUMNS: dict[str, str] = {
     "company": "TEXT",
     "strategy": "TEXT",
     "discovered_at": "TEXT",
+    "posted_at": "TEXT",
+    "last_seen_at": "TEXT",
+    "last_verified_at": "TEXT",
+    "last_checked_at": "TEXT",
+    "availability_status": "TEXT",
+    "archived_at": "TEXT",
+    "archive_reason": "TEXT",
+    "verification_requested_at": "TEXT",
     # Enrichment
     "full_description": "TEXT",
     "application_url": "TEXT",
@@ -216,6 +224,8 @@ def ensure_columns(conn: sqlite3.Connection | None = None) -> list[str]:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {dtype}")
             added.append(col)
 
+    if "last_seen_at" in added:
+        conn.execute("UPDATE jobs SET last_seen_at=discovered_at WHERE last_seen_at IS NULL")
     if added:
         conn.commit()
 
@@ -392,6 +402,8 @@ def store_jobs(conn: sqlite3.Connection, jobs: list[dict],
             new += 1
         except sqlite3.IntegrityError:
             existing += 1
+        from applypilot.lifecycle import observe
+        observe(conn,url,job.get("posted_at"))
 
     conn.commit()
     return new, existing

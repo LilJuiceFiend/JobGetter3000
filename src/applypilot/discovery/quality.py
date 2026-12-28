@@ -15,7 +15,7 @@ def terms(cfg):
             tokens.update(TOKEN.findall(str(q.get("query","")).lower()))
     return tokens-GENERIC
 
-def signals(job,cfg,policy,now=None):
+def signals(job,cfg,policy,now=None,lifecycle_opts=None):
     now=now or datetime.now(timezone.utc)
     title=set(TOKEN.findall(str(job.get("title") or "").lower()))
     body=set(TOKEN.findall(str(job.get("full_description") or job.get("description") or "").lower()))
@@ -34,15 +34,19 @@ def signals(job,cfg,policy,now=None):
     # Bounded heuristics, never modify fit or reject because a keyword is absent.
     priority=3*min(3,len(title_hits))+min(3,len(body_hits))
     priority+=round((match["location"]+match["salary"])/10,1)
-    priority+=2 if age is not None and age<=2 else 1 if age is not None and age<=7 else 0
+    from applypilot.lifecycle import freshness
+    fresh=freshness(job,cfg if isinstance(cfg,dict) else None,now,opts=lifecycle_opts)
+    priority+=fresh["adjustment"]
     return {"priority":priority,"title_hits":title_hits,"description_hits":body_hits,
-            "discovered_days_ago":age,"location_rating":match["location"],"salary_rating":match["salary"]}
+            "discovered_days_ago":age,"freshness":fresh,"location_rating":match["location"],"salary_rating":match["salary"]}
 
 def rank_pending(jobs,cfg,policy,feedback=None):
     now=datetime.now(timezone.utc)
     wanted=terms(cfg)
     from applypilot.preferences import rank
-    return sorted(jobs,key=lambda j:(-(signals(j,wanted,policy,now)["priority"]+(rank(j,feedback)["adjustment"] if feedback else 0)),
+    from applypilot.lifecycle import settings
+    opts=settings(cfg)
+    return sorted(jobs,key=lambda j:(-(signals(j,wanted,policy,now,opts)["priority"]+(rank(j,feedback)["adjustment"] if feedback else 0)),
                                     -(datetime_key(j.get("discovered_at"))),j["url"]))
 
 def datetime_key(value):

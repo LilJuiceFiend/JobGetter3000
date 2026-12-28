@@ -31,7 +31,7 @@ def normalize_dice(data):
         yield {"url": item.get("detailsPageUrl"), "title": item.get("title"),
                "location": loc.strip(), "salary": item.get("salary"), "company": item.get("companyName"),
                "full_description": plain(item.get("summary")), "description_is_excerpt": True, "site": "dice",
-               "listing_only": True}
+               "listing_only": True, "posted_at": item.get("postedDate") or item.get("datePosted")}
 
 
 def unpack_mcp(result):
@@ -93,20 +93,20 @@ def normalize_feed(provider, data):
             yield {"url": item.get("url"), "title": item["position"], "company": item.get("company"),
                    "location": (item.get("location") or "") + " Remote",
                    "salary": None, "full_description": plain(item.get("description")),
-                   "site": provider, "listing_only": True}
+                   "site": provider, "listing_only": True, "posted_at": item.get("date") or item.get("epoch")}
     elif provider == "remotive":
         for item in data["jobs"]:
             yield {"url": item.get("url"), "title": item.get("title"),
                    "location": (item.get("candidate_required_location") or "") + " Remote",
                    "salary": item.get("salary"), "full_description": plain(item.get("description")),
-                   "site": provider, "listing_only": True}
+                   "site": provider, "listing_only": True, "posted_at": item.get("publication_date")}
     elif provider == "jobicy":
         for item in data["jobs"]:
             yield {"url": item.get("url"), "title": item.get("jobTitle"), "company": item.get("companyName"),
                    "location": (item.get("jobGeo") or "") + " Remote",
                    "salary": None, "full_description": plain(item.get("jobDescription") or item.get("jobExcerpt")),
                    "description_is_excerpt": not bool(item.get("jobDescription")),
-                   "site": provider, "listing_only": True}
+                   "site": provider, "listing_only": True, "posted_at": item.get("pubDate")}
     elif provider == "jobseveryhour":
         from urllib.parse import urlsplit
         for item in data["jobs"][:30]:
@@ -130,14 +130,14 @@ def normalize_feed(provider, data):
                       detail.get("JobSummary"), detail.get("MajorDuties")))
             yield {"url": row.get("PositionURI"), "title": row.get("PositionTitle"), "company": row.get("OrganizationName"),
                    "location": loc, "salary": None, "full_description": plain(desc),
-                   "site": provider, "listing_only": True}
+                   "site": provider, "listing_only": True, "posted_at": row.get("PublicationStartDate")}
     elif provider == "adzuna":
         for item in data["results"]:
             yield {"url": item.get("redirect_url"), "title": item.get("title"), "company": (item.get("company") or {}).get("display_name"),
                    "location": (item.get("location") or {}).get("display_name"),
                    # The API includes model-estimated salaries; never hard-filter by these.
                    "salary": None, "full_description": plain(item.get("description")),
-                   "description_is_excerpt": True, "site": provider, "listing_only": True}
+                   "description_is_excerpt": True, "site": provider, "listing_only": True, "posted_at": item.get("created")}
     else:
         raise ValueError("Unknown board feed")
 

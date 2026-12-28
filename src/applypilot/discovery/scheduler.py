@@ -98,7 +98,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
                             existing.update(identity_keys(dict(row)))
                         jobs = fetch_employer(client, provider, token, cfg, source["attempts"]+1,
                                               policy, existing, sleep)
-                    stats = store_feed(conn, jobs, policy)
+                    stats = store_feed(conn, jobs, policy, verify_employer=not is_board)
                     for job in jobs:
                         for url in (job.get("url"), job.get("application_url")):
                             registry.register_url(conn, url, "observed source posting")
@@ -159,7 +159,7 @@ def import_listings(conn, path, provider, policy=None):
     for row in rows:
         if not isinstance(row, dict) or not row.get("url") or not row.get("title"):
             raise ValueError("Every row needs url and title")
-        fields = ("url", "title", "location", "salary", "full_description", "application_url", "company")
+        fields = ("url", "title", "location", "salary", "full_description", "application_url", "company", "posted_at")
         if any(row.get(k) is not None and not isinstance(row[k], str) for k in fields):
             raise ValueError("Job fields must be strings")
         jobs.append({**{k: row.get(k) for k in fields}, "site": provider, "listing_only": True})

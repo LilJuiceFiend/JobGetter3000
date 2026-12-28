@@ -41,6 +41,7 @@ def normalize(provider, token, data):
             yield {"url": item.get("absolute_url"), "title": item.get("title"),
                    "location": (item.get("location") or {}).get("name"),
                    "full_description": plain(item.get("content")), "salary": None,
+                   "posted_at": item.get("first_published"),
                    "site": "greenhouse:" + token}
     elif provider == "lever":
         for item in data:
@@ -64,7 +65,7 @@ def normalize(provider, token, data):
                     salary = f"USD{pay['min']}-USD{pay['max']}/year"
             yield {"url": item.get("hostedUrl"), "application_url": item.get("applyUrl"),
                    "title": item.get("text"), "location": location, "salary": salary,
-                   "full_description": desc.strip(), "site": "lever:" + token}
+                   "full_description": desc.strip(), "site": "lever:" + token, "posted_at": item.get("createdAt")}
 
 
 def board_endpoint(provider, token):
@@ -77,20 +78,20 @@ def board_endpoint(provider, token):
     raise ValueError("Unsupported public job feed")
 
 
-def store_feed(conn, jobs, policy):
+def store_feed(conn, jobs, policy, *, verify_employer=False):
     from applypilot.duplicate_matcher import clean_company
+    from applypilot.lifecycle import observe
     now = datetime.now(timezone.utc).isoformat()
     stats = {"new": 0, "existing": 0, "filtered": 0}
     conn.execute("BEGIN IMMEDIATE")
     try:
         keys = {}
-        for row in conn.execute("SELECT url, application_url FROM jobs"):
+        titles = {}
+        for row in conn.execute("SELECT url, application_url, title FROM jobs"):
+            titles[row["url"]]=row["title"]
             for key in identity_keys(dict(row)):
                 keys.setdefault(key, row["url"])
         for job in jobs:
-            if not job.get("title") or not ROLE.search(job["title"]) or assess(job, policy)["state"] == "reject":
-                stats["filtered"] += 1
-                continue
             url = job.get("url")
             if not canonical_url(url):
                 stats["filtered"] += 1
@@ -99,6 +100,13 @@ def store_feed(conn, jobs, policy):
             desc = job.get("full_description") or ""
             full = len(desc) > 200 and not job.get("description_is_excerpt")
             matches = {keys[key] for key in identities if key in keys}
+            if len(matches)==1:
+                matched=next(iter(matches))
+                same_title=" ".join(str(job.get("title") or "").casefold().split())==" ".join(str(titles.get(matched) or "").casefold().split())
+                observe(conn,matched,job.get("posted_at"),verified=verify_employer and same_title)
+            if not job.get("title") or not ROLE.search(job["title"]) or assess(job, policy)["state"] == "reject":
+                stats["filtered"] += 1
+                continue
             company=clean_company(job.get("company"))
             if matches:
                 if len(matches)==1 and company:
@@ -122,6 +130,8 @@ def store_feed(conn, jobs, policy):
                  job["site"], "public_ats", now, desc if full else None,
                  app, now if full or job.get("listing_only") else None,
                  "source listing only; verify full posting manually" if job.get("listing_only") and not full else None,company))
+            observe(conn,url,job.get("posted_at"),verified=verify_employer)
+            titles[url]=job.get("title")
             for key in identities:
                 keys[key] = url
             stats["new"] += 1
@@ -152,7 +162,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep):
                 if response.status_code in (403, 429):
                     blocked.add(provider)  # stop provider for this run; no evasion
                 response.raise_for_status()
-                results = store_feed(conn, normalize(provider, token, response.json()), policy)
+                results = store_feed(conn, normalize(provider, token, response.json()), policy, verify_employer=True)
                 for key, value in results.items():
                     stats[key] += value
                 stats["boards"] += 1
