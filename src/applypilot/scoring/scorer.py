@@ -191,7 +191,7 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
         if r["score"] == 0:
             continue  # Transport/parse errors are not a fit assessment.
         conn.execute(
-            "UPDATE jobs SET fit_score = ?, score_reasoning = ?, scored_at = ? WHERE url = ?",
+            "UPDATE jobs SET fit_score = ?, score_reasoning = ?, scored_at = ?, fit_basis_points=NULL, fit_provenance=NULL WHERE url = ?",
             (r["score"], f"{r['keywords']}\n{r['reasoning']}", now, r["url"]),
         )
     conn.commit()

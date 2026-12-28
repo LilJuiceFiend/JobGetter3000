@@ -12,6 +12,10 @@ def initialize(conn):
             fit_score INTEGER, score_reasoning TEXT, scored_at TEXT, archived_at TEXT NOT NULL
         );
     """)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobgetter_score_history)")}
+    for name, kind in (("fit_basis_points", "INTEGER"), ("fit_provenance", "TEXT")):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE jobgetter_score_history ADD COLUMN {name} {kind}")
 
 def request(conn,url,expected):
     from applypilot.apply import workflow,ledger
@@ -54,9 +58,11 @@ def store(conn,job,result,now):
     if inactive(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
         return False
     if current.get("fit_score") is not None:
-        conn.execute("INSERT INTO jobgetter_score_history(job_url,posting_sha256,fit_score,score_reasoning,scored_at,archived_at) VALUES(?,?,?,?,?,?)",
-                     (job["url"],digest,current["fit_score"],current.get("score_reasoning"),current.get("scored_at"),now))
-    conn.execute("UPDATE jobs SET fit_score=?,score_reasoning=?,scored_at=? WHERE url=?",
-                 (result["score"],f"[{result['model']}]\n{result['keywords']}\n{result['reasoning']}",now,job["url"]))
+        conn.execute("INSERT INTO jobgetter_score_history(job_url,posting_sha256,fit_score,score_reasoning,scored_at,archived_at,fit_basis_points,fit_provenance) VALUES(?,?,?,?,?,?,?,?)",
+                     (job["url"],digest,current["fit_score"],current.get("score_reasoning"),current.get("scored_at"),now,current.get("fit_basis_points"),current.get("fit_provenance")))
+    from applypilot.autonomy import provenance
+    raw, evidence = provenance(job,result,now)
+    conn.execute("UPDATE jobs SET fit_score=?,score_reasoning=?,scored_at=?,fit_basis_points=?,fit_provenance=? WHERE url=?",
+                 (result["score"],f"[{result['model']}]\n{result['keywords']}\n{result['reasoning']}",now,raw,evidence,job["url"]))
     conn.execute("DELETE FROM jobgetter_rescore_requests WHERE job_url=? AND posting_sha256=?",(job["url"],digest))
     return True

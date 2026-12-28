@@ -169,6 +169,8 @@ _ALL_COLUMNS: dict[str, str] = {
     "detail_error": "TEXT",
     # Scoring
     "fit_score": "INTEGER",
+    "fit_basis_points": "INTEGER",
+    "fit_provenance": "TEXT",
     "score_reasoning": "TEXT",
     "scored_at": "TEXT",
     # Tailoring

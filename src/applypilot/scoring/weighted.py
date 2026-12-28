@@ -57,7 +57,8 @@ def parse_weighted(text, jobs, policy):
             raise ValueError("Assessment must end with a complete sentence")
         decision = assess(jobs[i], policy)
         dimensions = {key: row[key] for key in ("technical", "transferable", "seniority")}
-        dimensions.update(salary=decision["salary"], location=decision["location"])
+        from applypilot.autonomy import scoring_pay
+        dimensions.update(salary=scoring_pay(jobs[i], decision["salary"]), location=decision["location"])
         score, precise = weighted_score(**{**{k: dimensions[k] for k in ("technical", "transferable", "seniority")},
                                           "pay": dimensions["salary"], "location": dimensions["location"]})
         # Explicit deterministic disqualifiers are separate from fit, but cap the
