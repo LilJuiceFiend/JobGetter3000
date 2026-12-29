@@ -38,6 +38,9 @@ def initialize(conn):
         );
     """)
     init_attribution(conn)
+    from applypilot.apply import authority
+    authority.initialize(conn)
+    conn.commit()
 
 
 def find_conflict(conn, job):
@@ -55,12 +58,16 @@ def find_conflict(conn, job):
     return None
 
 
-def reserve(conn, job, bundle_id, route_key):
-    from applypilot.operations_budget import initialize, settings, reserve_in_transaction
+def reserve(conn, job, bundle_id, route_key, *, binding=None):
+    from applypilot.operations_budget import initialize, reserve_in_transaction, day
+    from applypilot.apply import authority
     limits = None
     if bundle_id is not None:
+        if binding is None:
+            raise ValueError("Reviewed submission binding required")
         initialize(conn)
-        limits = settings()
+        limits = authority.limit()
+    reserved_day=day()
     conn.execute("BEGIN IMMEDIATE")
     try:
         if bundle_id is not None:
@@ -69,13 +76,13 @@ def reserve(conn, job, bundle_id, route_key):
             if not row or posting_hash(dict(row)) != posting_hash(job) or row["fit_score"] != job.get("fit_score") or row["apply_status"] not in (None,"failed"):
                 raise ValueError("Job changed before reservation")
         if bundle_id is not None:
-            from applypilot.availability import inactive
-            if inactive(conn,job):
-                raise ValueError("Posting is closed")
+            authority.check_job(conn,dict(row))
+            if authority.status(conn)["paused"]:
+                raise ValueError("Submission paused")
         conflict = find_conflict(conn, job)
         if conflict:
             raise ValueError(conflict)
-        if limits is not None and not reserve_in_transaction(conn, "application_attempts", 1, limits["application_attempts"]):
+        if limits is not None and not reserve_in_transaction(conn, "application_attempts", 1, limits,date=reserved_day):
             raise ValueError("Daily reviewed application attempt budget exhausted")
         aid = secrets.token_hex(12)
         stamp = now()
@@ -84,6 +91,10 @@ def reserve(conn, job, bundle_id, route_key):
             VALUES(?,?,?,?, 'reserved',?,?)""", (aid,job["url"],bundle_id,route_key,stamp,stamp))
         conn.executemany("INSERT INTO jobgetter_application_identities VALUES(?,?)",
                          [(key,aid) for key in sorted(duplicates.keys(conn,job))])
+        if binding is not None:
+            if bundle_id is None:
+                raise ValueError("Submission binding requires documents")
+            authority.bind_in_transaction(conn,aid,binding,dict(row),reserved_day)
         conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at) VALUES(?,?,?)",
                      (aid,"reserved",stamp))
         conn.commit()
@@ -100,6 +111,10 @@ def transition(conn, aid, target, reason=None, evidence=None, receipt=None):
         if not row or target not in TRANSITIONS.get(row["state"], set()):
             raise ValueError("Invalid application transition")
         stamp = now()
+        if target == "submitted":
+            binding=conn.execute("SELECT claimed_at FROM jobgetter_submission_authority WHERE attempt_id=?",(aid,)).fetchone()
+            if not binding or not binding[0]:
+                raise ValueError("Submission POST was not authorized")
         if target == "submitted" and evidence not in ("provider_confirmation",):
             raise ValueError("Positive provider confirmation required")
         if target == "manual_applied" and evidence != "user_attestation":
@@ -129,6 +144,12 @@ def transition(conn, aid, target, reason=None, evidence=None, receipt=None):
 
 def manual_applied(conn, job, used_bundle_id=None):
     """Explicit user attestation; can reserve a previously unknown external URL."""
+    from applypilot.apply.authority import application_lock
+    with application_lock(conn):
+        return _manual_applied(conn,job,used_bundle_id)
+
+
+def _manual_applied(conn,job,used_bundle_id):
     aid = reserve(conn, job, None, None)
     # A manual record is not evidence of an automated submission.
     conn.execute("BEGIN IMMEDIATE")
@@ -150,6 +171,12 @@ def manual_applied(conn, job, used_bundle_id=None):
 
 
 def recover(conn):
+    from applypilot.apply.authority import application_lock
+    with application_lock(conn):
+        return _recover(conn)
+
+
+def _recover(conn):
     """Only call after checking that no other application process is running.
 
     A crash before the click can be reconciled by the user. A crash after the
@@ -184,7 +211,8 @@ def report(conn):
                   for row in conn.execute("""SELECT a.id,a.state,r.observation_json
                     FROM jobgetter_application_receipts r JOIN jobgetter_application_attempts a ON a.id=r.attempt_id
                     ORDER BY a.updated_at DESC,a.id LIMIT 50""")]
-    return {"receipt_observations":observations,"counts":{row[0]:row[1] for row in conn.execute(
+    from applypilot.apply import authority
+    return {"submission_control":authority.status(conn),"receipt_observations":observations,"counts":{row[0]:row[1] for row in conn.execute(
                 "SELECT state,COUNT(*) FROM jobgetter_application_attempts GROUP BY state")},
             "unresolved":[dict(row) for row in conn.execute("""SELECT id,job_url,state,reason,updated_at
                 FROM jobgetter_application_attempts WHERE state IN ('reserved','submitting','uncertain','reserved_recovered')

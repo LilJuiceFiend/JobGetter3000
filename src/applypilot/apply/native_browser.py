@@ -198,6 +198,7 @@ class NativeBrowser:
         self.post_status=None
         self.receipt_url=None
         self.observation=None
+        self.authorize_post=None
 
     def _launch_options(self):
         return {"headless":self.headless}
@@ -234,6 +235,14 @@ class NativeBrowser:
         is_post=method=="POST"
         if is_post:
             if not self.allow_post or self.post_count or not exact_form_action(url,self.route) or not req.is_navigation_request():
+                routed.abort()
+                return
+            if self.authorize_post is None:
+                routed.abort()
+                return
+            try:
+                self.authorize_post()
+            except Exception:
                 routed.abort()
                 return
             self.post_count+=1

@@ -363,3 +363,23 @@ def test_local_review_commit_while_daily_worker_is_busy(tmp_path,monkeypatch):
         gate.set()
         ctl.thread.join(5)
     assert not ctl.thread.is_alive()
+
+
+def test_emergency_submission_control_works_while_busy(tmp_path,monkeypatch):
+    from applypilot import database
+    from applypilot.operations_budget import process_lock
+    monkeypatch.setattr(database,"DB_PATH",tmp_path/"fixture.db")
+    ctl=FakeController()
+    ctl.data["busy"]=True
+    with TestClient(gui.create_app(TOKEN,PORT,ctl),base_url=ORIGIN) as client:
+        with process_lock(tmp_path/"operation.lock"):
+            initial=client.get("/api/submission-control",headers=HEADERS).json()
+            assert not initial["paused"] and not initial["unattended_enabled"]
+            assert client.post("/api/submission-control",json={"paused":True,"confirmed":True}).status_code==401
+            paused=client.post("/api/submission-control",json={"paused":True,"confirmed":True},headers=HEADERS).json()
+            assert paused["paused"]
+            assert client.post("/api/submission-control",json={"paused":False,"confirmed":True,"generation":initial["generation"]},headers=HEADERS).status_code==400
+            assert client.post("/api/submission-control",json={"paused":False,"confirmed":False,"generation":paused["generation"]},headers=HEADERS).status_code==400
+            resumed=client.post("/api/submission-control",json={"paused":False,"confirmed":True,"generation":paused["generation"]},headers=HEADERS).json()
+            assert not resumed["paused"] and not resumed["unattended_enabled"]
+    assert not ctl.actions

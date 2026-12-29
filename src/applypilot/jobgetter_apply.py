@@ -7,7 +7,7 @@ import sys
 from applypilot.config import load_env, load_profile
 from applypilot.database import init_db
 from applypilot.jobgetter_router import enabled
-from applypilot.apply import approved_answers as answers, ledger, workflow
+from applypilot.apply import approved_answers as answers, authority, ledger, workflow
 from applypilot.apply.safe_routes import https_parts
 from applypilot.materials_claims import atomic_write, canonical, read_json
 from applypilot.materials import root_path
@@ -30,6 +30,11 @@ def _main(argv=None):
             cmd.add_argument("--min-score",type=int,choices=range(1,11),default=8)
             cmd.add_argument("--headless",action="store_true")
     commands.add_parser("status")
+    commands.add_parser("submission-control")
+    commands.add_parser("pause-submissions")
+    resume=commands.add_parser("resume-submissions")
+    resume.add_argument("--generation",type=int,required=True)
+    resume.add_argument("--confirm",action="store_true")
     manual=commands.add_parser("record-manual")
     manual.add_argument("--url",required=True)
     manual.add_argument("--application-url")
@@ -59,6 +64,19 @@ def _main(argv=None):
             print(json.dumps({"answer_approval_id":answers.approve(root,read_json(args.file))}))
             return 0
         conn=init_db()
+        if args.command in ("submission-control","pause-submissions","resume-submissions"):
+            authority.initialize(conn)
+            conn.commit()
+            if args.command=="submission-control":
+                result=authority.status(conn)
+            elif args.command=="pause-submissions":
+                result=authority.set_paused(conn,True)
+            else:
+                if not args.confirm:
+                    parser.error("Explicit confirmation is required to resume reviewed submissions")
+                result=authority.set_paused(conn,False,args.generation)
+            print(json.dumps(result,indent=2))
+            return 0
         workflow.setup(conn)
         if args.command=="status":
             result=ledger.report(conn)
@@ -112,8 +130,9 @@ def main(argv=None):
     from applypilot.operations import operation_root
     from applypilot.operations_budget import process_lock
     load_env()
-    if not enabled():
-        return _main(argv)
+    args=list(sys.argv[1:] if argv is None else argv)
+    if not enabled() or (args and args[0] in ("submission-control","pause-submissions","resume-submissions")):
+        return _main(args)
     try:
         with process_lock(operation_root()/"operation.lock"):
             return _main(argv)

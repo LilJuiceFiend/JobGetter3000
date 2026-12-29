@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from test_jobgetter_pass3 import approved, make_pdf  # noqa: F401 (pytest fixture)
-from test_jobgetter_pass4 import field as form_field
+from test_jobgetter_pass4 import field as form_field, reserve_fixture
 
 from applypilot import config
-from applypilot.apply import approved_answers, ledger, workflow
+from applypilot.apply import approved_answers, authority, ledger, workflow
 from applypilot.apply.native_browser import NativeBrowser
 from applypilot.apply.safe_routes import route_for
 from applypilot.database import close_connection, init_db
@@ -368,6 +368,8 @@ def test_interceptor_blocks_preclick_offsite_non_navigation_and_double_post():
     assert run(Request("POST",ACTION)) == ["blocked"]
     assert run(Request("GET",OTHER)) == ["blocked"]
     browser.allow_post=True
+    assert run(Request("POST",ACTION)) == ["blocked"]
+    browser.authorize_post=lambda:None
     assert run(Request("POST",ACTION,navigation=False)) == ["blocked"]
     assert run(Request("POST",URL.replace(ROUTE.requisition,"123"))) == ["blocked"]
     assert run(Request("PUT",ACTION)) == ["blocked"]
@@ -379,7 +381,7 @@ def test_interceptor_blocks_preclick_offsite_non_navigation_and_double_post():
 @pytest.mark.parametrize("state,expected",[("reserved","reserved_recovered"),("submitting","uncertain")])
 def test_simulated_restart_preserves_reservation_and_quota(isolated,state,expected):
     conn,_,_,path = isolated
-    aid=ledger.reserve(conn,POST,"fixture-bundle",ROUTE.key)
+    aid,binding=reserve_fixture(conn,POST,"fixture-bundle",ROUTE.key)
     if state == "submitting":
         ledger.transition(conn,aid,"submitting")
     close_connection(path)
@@ -397,8 +399,9 @@ def test_simulated_restart_preserves_reservation_and_quota(isolated,state,expect
 
 def test_receipt_rejection_is_atomic(isolated):
     conn,_,_,_=isolated
-    aid=ledger.reserve(conn,POST,"fixture-bundle",ROUTE.key)
+    aid,binding=reserve_fixture(conn,POST,"fixture-bundle",ROUTE.key)
     ledger.transition(conn,aid,"submitting")
+    authority.claim_post(conn,aid,binding["token"],"fixture-inputs",ROUTE.key)
     from applypilot.apply.receipt import observation
     bad=observation(ROUTE,count=1,status=200,redirect=False,expected_location=False,
                     marker="a"*64,outcome="confirmed_heading")
@@ -495,3 +498,128 @@ def test_receipt_migration_preserves_existing_history(isolated):
     ledger.initialize(conn)
     assert ledger.receipt_for(conn,aid) is None
     assert ledger.report(conn)["counts"]=={"manual_applied":1}
+
+
+def test_pause_persists_invalidates_and_leaves_preview_available(isolated):
+    conn,_,_,path=isolated
+    employer=Employer("direct")
+    before=authority.status(conn)
+    def pause_and_resume(_):
+        paused=authority.set_paused(conn,True)
+        assert paused["paused"]
+        with pytest.raises(ValueError):
+            authority.set_paused(conn,False,before["generation"])
+        authority.set_paused(conn,False,paused["generation"])
+        return "SUBMIT "+ROUTE.requisition
+    with pytest.raises(ValueError,match="invalidated"):
+        invoke(isolated,employer,confirm=pause_and_resume)
+    authority.set_paused(conn,True)
+    close_connection(path)
+    restarted=init_db(path)
+    updated=(restarted,*isolated[1:])
+    assert authority.status(restarted)["paused"]
+    assert invoke(updated,employer,live_submit=False)["status"]=="preview_ready"
+    with pytest.raises(ValueError,match="paused"):
+        invoke(updated,employer)
+    assert not any(method=="POST" for method,_ in employer.calls)
+
+
+@pytest.mark.parametrize("boundary",["fill","transport"])
+def test_stop_before_post(isolated,boundary):
+    conn,_,_,_=isolated
+    employer=Employer("direct")
+    class PauseBrowser(ControlBrowser):
+        def fill(self,plan,bundle):
+            super().fill(plan,bundle)
+            if boundary=="fill":
+                authority.set_paused(conn,True)
+        def submit(self,plan):
+            if boundary=="transport":
+                authority.set_paused(conn,True)
+            return super().submit(plan)
+    result=invoke(isolated,employer,browser_factory=lambda route,headless:PauseBrowser(route,employer,headless))
+    assert result["status"]==("review_required" if boundary=="fill" else "uncertain")
+    assert not any(method=="POST" for method,_ in employer.calls)
+    assert conn.execute("SELECT applied_at FROM jobs").fetchone()[0] is None
+
+
+def test_one_shot_claim_midnight_and_changed_inputs(isolated):
+    conn,_,_,_=isolated
+    aid,binding=reserve_fixture(conn,POST,"fixture-bundle",ROUTE.key)
+    ledger.transition(conn,aid,"submitting")
+    for token,digest,today in [(binding["token"],"wrong",None),("wrong","fixture-inputs",None),
+                                (binding["token"],"fixture-inputs","2099-01-01")]:
+        with pytest.raises(ValueError):
+            authority.claim_post(conn,aid,token,digest,ROUTE.key,today=today)
+    with pytest.raises(ValueError,match="not authorized"):
+        ledger.transition(conn,aid,"submitted",evidence="provider_confirmation")
+    authority.claim_post(conn,aid,binding["token"],"fixture-inputs",ROUTE.key)
+    with pytest.raises(ValueError):
+        authority.claim_post(conn,aid,binding["token"],"fixture-inputs",ROUTE.key)
+
+
+def test_concurrent_reservations_enforce_absolute_quota(isolated):
+    from concurrent.futures import ThreadPoolExecutor
+    from applypilot.database import get_connection
+    conn,_,_,path=isolated
+    config.SEARCH_CONFIG_PATH.write_text("jobgetter:\n  operations:\n    application_attempts: 100\n")
+    jobs=[{**POST,"url":URL.replace(ROUTE.requisition,str(1000+i)),"application_url":URL.replace(ROUTE.requisition,str(1000+i))} for i in range(51)]
+    for job in jobs:
+        conn.execute("INSERT INTO jobs ("+",".join(job)+") VALUES ("+",".join("?" for _ in job)+")",tuple(job.values()))
+    conn.commit()
+    def reserve(job):
+        local=get_connection(path)
+        try:
+            return reserve_fixture(local,job,"fixture-bundle",route_for(job["url"]).key)[0]
+        except ValueError as exc:
+            return str(exc)
+        finally:
+            close_connection(path)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(reserve,[jobs[0],*jobs]))
+    assert sum("budget exhausted" in r for r in results)==1
+    assert sum("existing application reservation" in r for r in results)==1
+    assert ledger.report(conn)["counts"]=={"reserved":50}
+    ledger.manual_applied(conn,POST)
+    from applypilot.operations_budget import usage
+    assert usage(conn)["application_attempts"]["used"]==50
+    assert usage(conn)["application_attempts"]["limit"]==50
+
+
+@pytest.mark.parametrize("boundary,expected",[("reserved","reserved_recovered"),("submitting","uncertain"),("claimed","uncertain")])
+def test_actual_process_death_and_recovery_lease(isolated,boundary,expected):
+    import subprocess
+    import sys
+    conn,_,_,path=isolated
+    script="""
+import sys,time
+from applypilot.database import init_db
+from applypilot.apply import authority,ledger,workflow
+from applypilot.apply.safe_routes import route_for
+conn=init_db(sys.argv[1])
+job=workflow.job_for(conn,sys.argv[2])
+route=route_for(job["url"])
+with authority.application_lock(conn):
+    binding=authority.new_binding(authority.status(conn)["generation"],job,"fixture-inputs")
+    aid=ledger.reserve(conn,job,"fixture-bundle",route.key,binding=binding)
+    if sys.argv[3]!="reserved":
+        ledger.transition(conn,aid,"submitting")
+    if sys.argv[3]=="claimed":
+        authority.claim_post(conn,aid,binding["token"],"fixture-inputs",route.key)
+    print(aid,flush=True)
+    time.sleep(60)
+"""
+    child=subprocess.Popen([sys.executable,"-c",script,str(path),URL,boundary],stdout=subprocess.PIPE,text=True,env={**os.environ,"APPLYPILOT_DIR":str(path.parent)})
+    try:
+        assert child.stdout.readline().strip()
+        with pytest.raises(RuntimeError):
+            ledger.recover(conn)
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+        child.stdout.close()
+    assert ledger.recover(conn)==1
+    assert ledger.report(conn)["counts"]=={expected:1}
+    assert ledger.find_conflict(conn,POST)
+    assert conn.execute("SELECT applied_at FROM jobs").fetchone()[0] is None
+    assert conn.execute("SELECT used FROM jobgetter_daily_budget WHERE kind='application_attempts'").fetchone()[0]==1

@@ -8,7 +8,7 @@ from applypilot.apply import ledger,workflow
 from applypilot.database import init_db,close_connection
 from applypilot.jobgetter_policy import Policy
 from test_jobgetter_pass3 import approved,make_pdf
-from test_jobgetter_pass4 import POST,URL,DESC,ROUTE,insert
+from test_jobgetter_pass4 import POST,URL,DESC,ROUTE,insert,reserve_fixture
 
 
 @pytest.fixture
@@ -49,10 +49,10 @@ def test_process_lock_blocks_second_process(tmp_path):
 def test_daily_attempt_limit_in_atomic_reservation(db,monkeypatch):
     insert(db)
     monkeypatch.setattr(b,"settings",lambda cfg=None:{**b.DEFAULTS,"application_attempts":1})
-    aid=ledger.reserve(db,POST,"bundle",ROUTE.key)
+    aid,_=reserve_fixture(db)
     ledger.transition(db,aid,"review_required")
     with pytest.raises(ValueError,match="budget"):
-        ledger.reserve(db,POST,"bundle",ROUTE.key)
+        reserve_fixture(db)
     assert not ledger.find_conflict(db,POST)
     assert db.execute("SELECT used FROM jobgetter_daily_budget WHERE kind='application_attempts'").fetchone()[0]==1
 

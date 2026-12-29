@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 import yaml
 
 from applypilot import operations, operations_budget as budget, operations_review as review, preferences
-from applypilot.apply import approved_answers, ledger, workflow
+from applypilot.apply import approved_answers, authority, ledger, workflow
 from applypilot.config import load_env, load_profile, load_search_config, SEARCH_CONFIG_PATH, RESUME_PATH, RESUME_PDF_PATH
 from applypilot.jobgetter_router import enabled
 from applypilot.materials import root_path, latest_valid
@@ -130,6 +130,29 @@ def create_app(token,port,controller=None):
     def stop(body:dict):
         ctl.stop()
         return {"status":"stop_requested"}
+
+    @app.get("/api/submission-control")
+    def submission_control():
+        from applypilot.database import init_db, close_connection
+        conn=init_db()
+        try:
+            authority.initialize(conn)
+            conn.commit()
+            return authority.status(conn)
+        finally:
+            close_connection()
+
+    @app.post("/api/submission-control")
+    def change_submission_control(body:dict):
+        from applypilot.database import init_db, close_connection
+        if type(body.get("paused")) is not bool or body.get("confirmed") is not True:
+            raise ValueError("Confirm the submission control change")
+        # Intentionally bypass the general operation lock: usable during a review.
+        conn=init_db()
+        try:
+            return authority.set_paused(conn,body["paused"],body.get("generation"))
+        finally:
+            close_connection()
 
     @app.post("/api/application")
     def application(body:dict):

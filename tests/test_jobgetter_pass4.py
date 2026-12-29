@@ -4,7 +4,7 @@ import json
 import pytest
 import httpx
 
-from applypilot.apply import approved_answers as aa, ledger, workflow
+from applypilot.apply import approved_answers as aa, authority, ledger, workflow
 from applypilot.apply.safe_routes import route_for, approved_route, application_keys, current_posting, exact_form_action
 from applypilot.apply.native_browser import build_plan, confirmation, NativeBrowser
 from applypilot.database import init_db, close_connection
@@ -38,6 +38,12 @@ def insert(db, job=POST):
     db.commit()
 
 
+def reserve_fixture(db,job=POST,bundle="bundle",route=ROUTE.key):
+    stored=workflow.job_for(db,job["url"])
+    binding=authority.new_binding(authority.status(db)["generation"],stored,"fixture-inputs")
+    return ledger.reserve(db,stored,bundle,route,binding=binding),binding
+
+
 def test_exact_routes_and_host_boundaries():
     assert route_for("https://boards.greenhouse.io/example/jobs/12345?gh_src=x")==ROUTE
     assert route_for("https://job-boards.greenhouse.io.evil.example/example/jobs/12345") is None
@@ -54,7 +60,7 @@ def test_exact_routes_and_host_boundaries():
 
 def test_ledger_atomic_duplicates_uncertain_and_reconcile(db):
     insert(db)
-    aid=ledger.reserve(db,POST,"bundle",ROUTE.key)
+    aid,_=reserve_fixture(db)
     alias={**POST,"url":"https://boards.greenhouse.io/example/jobs/12345?source=elsewhere"}
     assert ledger.find_conflict(db,alias)
     with pytest.raises(ValueError):
@@ -67,8 +73,9 @@ def test_ledger_atomic_duplicates_uncertain_and_reconcile(db):
     assert ledger.find_conflict(db,POST)
     ledger.transition(db,aid,"confirmed_not_submitted",evidence="user_attestation")
     assert not ledger.find_conflict(db,POST)
-    second=ledger.reserve(db,POST,"bundle",ROUTE.key)
+    second,binding=reserve_fixture(db)
     ledger.transition(db,second,"submitting")
+    authority.claim_post(db,second,binding["token"],"fixture-inputs",ROUTE.key)
     ledger.transition(db,second,"submitted",evidence="provider_confirmation")
     assert db.execute("SELECT applied_at FROM jobs").fetchone()[0]
     assert ledger.find_conflict(db,alias)
@@ -253,6 +260,7 @@ def test_network_gate_single_exact_post_and_redirect():
     browser._intercept(first)
     assert first.events==["abort"] and browser.post_count==0
     browser.allow_post=True
+    browser.authorize_post=lambda:None
     second=Routed()
     browser._intercept(second)
     assert second.events==["fetch","abort"] and browser.post_count==1

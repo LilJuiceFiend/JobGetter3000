@@ -138,6 +138,11 @@ def finish_run(conn,ident,state,report):
 
 def usage(conn,cfg=None,date=None):
     limits=settings(cfg)
+    from applypilot.apply import authority
+    try:
+        limits["application_attempts"]=authority.limit(cfg)
+    except ValueError:
+        limits["application_attempts"]=0  # Invalid autonomy policy blocks attempts.
     date=date or day()
     used={row[0]:row[1] for row in conn.execute("SELECT kind,used FROM jobgetter_daily_budget WHERE day=?",(date,))}
     # Keep daily counters for reporting; only actual application authorization
