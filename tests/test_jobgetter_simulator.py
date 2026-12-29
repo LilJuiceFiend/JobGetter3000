@@ -8,6 +8,7 @@ import copy
 import json
 import os
 import threading
+import sys
 from dataclasses import dataclass, field
 from email import policy as email_policy
 from email.parser import BytesParser
@@ -38,12 +39,19 @@ POST = {"url": URL, "title": "SIMULATED software developer", "site": "greenhouse
 ANSWERS = {"version": 1, "facts": {"first_name": "Synthetic", "email": "fixture@example.invalid"},
            "approved_routes": [ROUTE.permission], "job_answers": {}}
 SUCCESS = "Thank you for applying!"
+FORM = ROUTE.form_url
+NAME_LABEL = "First name"
+NAME_FIELD = "first_name"
+NAME_VALUE = "Synthetic"
+EMAIL_LABEL = "Email"
+RESUME_LABEL = "Resume"
+VARIANTS = ("canonical_native", "legacy_alias_native", "us_native", "eu_native")
 OTHER = "https://outside.invalid/collect"
 CASES = {
     "direct": ("submitted", 1), "redirect": ("submitted", 1),
     "generic": ("uncertain", 1), "validation": ("uncertain", 1),
     "error_heading": ("uncertain", 1), "redirect_wrong_job": ("uncertain", 1),
-    "redirect_external": ("uncertain", 1), "redirect_307": ("uncertain", 1),
+    "redirect_external": ("uncertain", 1), "redirect_307": ("uncertain", 1), "redirect_ambiguous": ("uncertain", 1),
     "receipt_missing": ("uncertain", 1), "rate_limit": ("uncertain", 1),
     "timeout": ("uncertain", 1), "unknown": ("review_required", 0),
     "consent": ("review_required", 0), "captcha": ("review_required", 0),
@@ -55,9 +63,9 @@ CASES = {
 
 def application_snapshot(case):
     fields = [
-        form_field(0, "First name", "text", name="first_name"),
-        form_field(1, "Email", "email", name="email"),
-        form_field(2, "Resume", "file", name="resume", accept=".pdf"),
+        form_field(0, NAME_LABEL, "text", name=NAME_FIELD),
+        form_field(1, EMAIL_LABEL, "email", name="email"),
+        form_field(2, RESUME_LABEL, "file", name="resume", accept=".pdf"),
         form_field(3, "", "submit", buttonText="Submit application", required=False, name=""),
     ]
     if case == "unknown":
@@ -88,9 +96,9 @@ def application_html(case):
     return f"""<!doctype html><h1>SIMULATED job</h1>
       <img src="{OTHER}" alt="blocked third-party asset">
       <form method="post" action="{action}" enctype="multipart/form-data">
-      <label>First name<input name="first_name" required {pattern}></label>
-      <label>Email<input name="email" type="email" required></label>
-      <label>Resume<input name="resume" type="file" accept=".pdf" required></label>
+      <label>{NAME_LABEL}<input name="{NAME_FIELD}" required {pattern}></label>
+      <label>{EMAIL_LABEL}<input name="email" type="email" required></label>
+      <label>{RESUME_LABEL}<input name="resume" type="file" accept=".pdf" required></label>
       <button type="submit">Submit application</button>{extra}</form>"""
 
 
@@ -102,7 +110,8 @@ class Reply:
     headers: dict = field(default_factory=dict)
 
 
-def receipt_reply(status=200, heading=SUCCESS, text="", form=False):
+def receipt_reply(status=200, heading=None, text="", form=False):
+    heading = SUCCESS if heading is None else heading
     snapshot = {"forms": application_snapshot("direct")["forms"] if form else [],
                 "challenge": False, "frameCount": 0, "headings": [heading], "text": text}
     html = f"<h1>{heading}</h1><p>{text}</p>" + (application_html("direct") if form else "")
@@ -121,7 +130,7 @@ class Employer:
     def response(self, req):
         method, url = req.method, req.url
         self.calls.append((method, url))
-        if method == "GET" and url == URL:
+        if method == "GET" and url == FORM:
             return Reply(200, application_html(self.case), application_snapshot(self.case))
         if method == "GET" and url == URL + "/confirmation":
             return receipt_reply(404, "Missing") if self.case == "receipt_missing" else receipt_reply()
@@ -138,8 +147,8 @@ class Employer:
             # CDP may omit file bytes (and sometimes the whole request body).
             # The real DOM file bytes and text controls are checked after fill.
             assert self.dom_payload_verified
-            if "first_name" in values:
-                assert values["first_name"] == b"Synthetic"
+            if NAME_FIELD in values:
+                assert values[NAME_FIELD] == NAME_VALUE.encode()
             if "email" in values:
                 assert values["email"] == b"fixture@example.invalid"
             if values.get("resume"):
@@ -153,6 +162,8 @@ class Employer:
             return Reply(303, headers={"location": OTHER})
         if self.case == "redirect_wrong_job":
             return Reply(302, headers={"location": URL.replace(ROUTE.requisition, "123")+"/confirmation"})
+        if self.case == "redirect_ambiguous":
+            return Reply(303, headers={"location": URL+"/confirmation?job=other"})
         if self.case == "redirect_307":
             return Reply(307, headers={"location": URL+"/confirmation"})
         if self.case == "generic":
@@ -260,7 +271,7 @@ class Control:
         self.page.values[self.index] = "synthetic file verified"
 
     def click(self, **_):
-        assert self.page.values == {0: "Synthetic", 1: "fixture@example.invalid", 2: "synthetic file verified"}
+        assert self.page.values == {0: NAME_VALUE, 1: "fixture@example.invalid", 2: "synthetic file verified"}
         self.page.request("POST",ACTION)
 
 
@@ -286,7 +297,31 @@ class ControlBrowser(NativeBrowser):
 
 
 @pytest.fixture
-def isolated(tmp_path, monkeypatch, approved):  # noqa: F811 (pytest fixture)
+def isolated(request, tmp_path, monkeypatch, approved):  # noqa: F811 (pytest fixture)
+    variant = getattr(request, "param", "canonical_native")
+    module = sys.modules[__name__]
+    if variant == "legacy_alias_native":
+        monkeypatch.setattr(module, "POST", {**POST, "url": URL.replace("job-boards.", "boards.")})
+        monkeypatch.setattr(module, "ACTION", URL)
+    elif variant in ("us_native", "eu_native"):
+        host = "jobs.lever.co" if variant == "us_native" else "jobs.eu.lever.co"
+        url = f"https://{host}/{TENANT}/99999999-9999-4999-9999-999999999999"
+        route = route_for(url)
+        monkeypatch.setattr(module, "URL", url)
+        monkeypatch.setattr(module, "ROUTE", route)
+        monkeypatch.setattr(module, "FORM", route.form_url)
+        monkeypatch.setattr(module, "ACTION", route.form_url)
+        monkeypatch.setattr(module, "POST", {**POST, "url": url, "application_url": route.form_url,
+                            "site": "lever:" + TENANT, "location": "US remote",
+                            "salary": "USD120000-USD140000/year"})
+        monkeypatch.setattr(module, "ANSWERS", {**ANSWERS, "approved_routes": [route.permission],
+                            "facts": {"full_name": "Synthetic Candidate", "email": "fixture@example.invalid"}})
+        monkeypatch.setattr(module, "NAME_LABEL", "Full name")
+        monkeypatch.setattr(module, "NAME_FIELD", "name")
+        monkeypatch.setattr(module, "NAME_VALUE", "Synthetic Candidate")
+        monkeypatch.setattr(module, "EMAIL_LABEL", "Email address")
+        monkeypatch.setattr(module, "RESUME_LABEL", "Resume / CV")
+        monkeypatch.setattr(module, "SUCCESS", "Your application has been received.")
     # All writes and config reads stay inside this disposable fixture directory.
     monkeypatch.setattr(config,"APP_DIR",tmp_path)
     monkeypatch.setattr(config,"SEARCH_CONFIG_PATH",tmp_path/"searches.yaml")
@@ -310,16 +345,25 @@ def invoke(isolated, employer, browser_factory=None, *, live_submit=True, confir
     conn,root,answers,_ = isolated
     def api(req):
         assert req.method == "GET" and str(req.url).split("?")[0] == ROUTE.api_url
-        return httpx.Response(200,json={"id":int(ROUTE.requisition),"title":POST["title"],
-            "absolute_url":URL,"location":{"name":"Remote US"},
-            "content":DESC+" changed" if changed else DESC})
+        description = DESC+" changed" if changed else DESC
+        if ROUTE.provider == "greenhouse":
+            data = {"id":int(ROUTE.requisition),"title":POST["title"],
+                    "absolute_url":POST["url"],"location":{"name":"Remote US"},
+                    "content":description}
+        else:
+            data = {"id":ROUTE.requisition,"text":POST["title"],"hostedUrl":URL,
+                    "applyUrl":FORM,"categories":{"location":"US"},"workplaceType":"remote",
+                    "salaryRange":{"currency":"USD","min":120000,"max":140000,"interval":"year"},
+                    "descriptionPlain":description.strip()}
+        return httpx.Response(200,json=data)
     with httpx.Client(transport=httpx.MockTransport(api),trust_env=False) as client:
-        return workflow.inspect_or_submit(conn,URL,live_submit=live_submit,client=client,
+        return workflow.inspect_or_submit(conn,POST["url"],live_submit=live_submit,client=client,
             material_root=root,answer_root=answers,display=lambda _:None,headless=True,
             confirm=confirm or (lambda _: "SUBMIT "+ROUTE.requisition),
             browser_factory=browser_factory or (lambda route,headless: ControlBrowser(route,employer,headless)))
 
 
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
 @pytest.mark.parametrize("case",CASES)
 def test_simulated_workflow_matrix(isolated,case):
     conn,_,_,_ = isolated
@@ -328,7 +372,7 @@ def test_simulated_workflow_matrix(isolated,case):
     result = invoke(isolated,employer)
     assert result["status"] == expected
     assert employer.calls.count(("POST",ACTION)) == posts
-    assert all(url in (URL,ACTION,URL+"/confirmation") for _,url in employer.calls)
+    assert all(url in (FORM,ACTION,URL+"/confirmation") for _,url in employer.calls)
     applied = conn.execute("SELECT applied_at FROM jobs").fetchone()[0]
     assert bool(applied) == (expected == "submitted")
     observations = conn.execute("SELECT COUNT(*) FROM jobgetter_application_receipts").fetchone()[0]
@@ -338,6 +382,14 @@ def test_simulated_workflow_matrix(isolated,case):
         assert info["post_count"] == 1 and info["route_key"] == ROUTE.key
         assert (info["outcome"] == "confirmed_heading") == (expected == "submitted")
         assert "fixture@example.invalid" not in json.dumps(info)
+        assert NAME_VALUE not in json.dumps(info)
+        if expected == "submitted":
+            assert info["expected_location"] is True
+            assert info["post_status"] == (303 if case == "redirect" else 200)
+            assert info["receipt_mode"] == ("redirect_get" if case == "redirect" else "direct")
+            assert info["marker_sha256"] == sha(SUCCESS.casefold().encode())
+        else:
+            assert info["outcome"] != "confirmed_heading"
         assert ledger.report(conn)["receipt_observations"] == [{"attempt_id":result["attempt_id"],"state":expected,"observation":info}]
         assert ledger.find_conflict(conn,POST)
         with pytest.raises(ValueError):
@@ -347,6 +399,7 @@ def test_simulated_workflow_matrix(isolated,case):
         assert observations == 0
 
 
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
 def test_preview_cancel_and_posting_drift(isolated):
     conn,_,_,_ = isolated
     employer = Employer("direct")
@@ -358,7 +411,8 @@ def test_preview_cancel_and_posting_drift(isolated):
     assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_receipts").fetchone()[0] == 0
 
 
-def test_interceptor_blocks_preclick_offsite_non_navigation_and_double_post():
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
+def test_interceptor_blocks_preclick_offsite_non_navigation_and_double_post(isolated):
     employer = Employer("direct")
     browser = NativeBrowser(ROUTE,headless=True)
     def run(req):
@@ -447,7 +501,7 @@ class ChromiumFixture(NativeBrowser):
 
     def fill(self,plan,bundle):
         super().fill(plan,bundle)
-        assert self.page.locator('input[name="first_name"]').input_value()=="Synthetic"
+        assert self.page.locator(f'input[name="{NAME_FIELD}"]').input_value()==NAME_VALUE
         assert self.page.locator('input[name="email"]').input_value()=="fixture@example.invalid"
         uploaded=self.page.locator('input[name="resume"]').evaluate(
             "async e => Array.from(new Uint8Array(await e.files[0].arrayBuffer()))")
@@ -461,8 +515,10 @@ class ChromiumFixture(NativeBrowser):
         super()._intercept(OfflineRoute(routed.request,self.employer,fulfill,routed.abort))
 
 
-@pytest.mark.parametrize("case",["direct","redirect","generic","redirect_external","redirect_307",
-                                 "unknown","consent","captcha","hidden_required","invalid_native","injection","visible_form"])
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
+@pytest.mark.parametrize("case",["direct","redirect","generic","redirect_external","redirect_307","redirect_ambiguous",
+                                 "unknown","consent","captcha","hidden_required","invalid_native","injection","visible_form",
+                                 "validation","receipt_missing","redirect_wrong_job","action_wrong"])
 def test_simulated_real_chromium(isolated,rejecting_proxy,case):
     conn,root,_,_=isolated
     from applypilot.materials import latest_valid
@@ -473,7 +529,14 @@ def test_simulated_real_chromium(isolated,rejecting_proxy,case):
     assert result["status"] == expected
     assert employer.calls.count(("POST",ACTION))==posts
     assert employer.valid_payloads==posts
-    assert all(url in (URL,ACTION,URL+"/confirmation") for _,url in employer.calls)
+    assert all(url in (FORM,ACTION,URL+"/confirmation") for _,url in employer.calls)
+    if expected == "submitted":
+        info=ledger.receipt_for(conn,result["attempt_id"])
+        assert info["route_key"] == ROUTE.key
+        assert info["post_count"] == 1 and info["expected_location"]
+        assert info["receipt_mode"] == ("redirect_get" if case == "redirect" else "direct")
+        assert info["marker_sha256"] == sha(SUCCESS.casefold().encode())
+    assert bool(conn.execute("SELECT applied_at FROM jobs").fetchone()[0]) == (expected=="submitted")
 
 
 def test_drift_during_confirmation_stops_before_reservation(isolated):
@@ -623,3 +686,87 @@ with authority.application_lock(conn):
     assert ledger.find_conflict(conn,POST)
     assert conn.execute("SELECT applied_at FROM jobs").fetchone()[0] is None
     assert conn.execute("SELECT used FROM jobgetter_daily_budget WHERE kind='application_attempts'").fetchone()[0]==1
+
+
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
+def test_provider_inventory_describes_exact_route_not_authority(isolated):
+    from applypilot.apply.provider_qualification import describe, FIXTURE_VARIANTS
+    conn,root,answers,_=isolated
+    declared={v for variants in FIXTURE_VARIANTS.values() for v in variants}
+    assert declared == set(VARIANTS)
+    info=describe(POST)
+    assert info["provider"] == ROUTE.provider
+    assert info["status"] == "fixture_covered"
+    assert info["permission"] == "required"
+    assert info["live_qualified"] is False
+    with pytest.raises(ValueError,match="not explicitly approved"):
+        workflow.verify_eligibility(conn,workflow.job_for(conn,POST["url"]),root,
+                                    {**ANSWERS,"approved_routes":[]})
+    assert describe(POST,[ROUTE.permission])["permission"] == "recorded"
+    assert describe(POST,[ROUTE.permission])["live_qualified"] is False
+    from applypilot.operations_review import queue
+    report=queue(conn,material_root=root,answer_root=answers,cfg={})
+    assert report["shown"] == 1
+    assert report["jobs"][0]["provider_qualification"] == describe(POST,[ROUTE.permission])
+
+
+@pytest.mark.parametrize("target,provider",[
+    ("https://example.myworkdayjobs.com/en-US/jobs/job/123","workday"),
+    ("https://careers-example.icims.com/jobs/123/login","icims"),
+    ("https://example.bamboohr.com/careers/123","bamboohr"),
+    ("https://jobs.ashbyhq.com/example/123","ashby"),
+    ("https://jobs.smartrecruiters.com/example/123","smartrecruiters"),
+    ("https://www.linkedin.com/jobs/view/123","linkedin"),
+    ("https://www.dice.com/job-detail/123","dice"),
+    ("https://www.indeed.com/viewjob?jk=123","indeed"),
+    ("https://www.monster.com/job-openings/123","monster"),
+    ("https://jobs.lever.co/example/not-a-uuid","lever"),
+    ("https://jobs.lever.co.evil.invalid/example/123",None),
+    ("https://@jobs.lever.co/example/99999999-9999-4999-9999-999999999999",None),
+    ("http://jobs.lever.co/example/99999999-9999-4999-9999-999999999999",None),
+    ("https://jobs.lever.co:444/example/99999999-9999-4999-9999-999999999999",None),
+])
+def test_provider_manual_only_never_grants_route(target,provider):
+    from applypilot.apply.provider_qualification import describe
+    from applypilot.apply.safe_routes import approved_route
+    job={**POST,"application_url":target}
+    info=describe(job,[ROUTE.permission])
+    assert info["provider"] == provider
+    assert info["status"] == "manual_only" and not info["live_qualified"]
+    assert info["permission"] == "not_applicable"
+    assert route_for(target) is None
+    with pytest.raises(ValueError):
+        approved_route(job,[ROUTE.permission])
+
+
+@pytest.mark.parametrize("isolated",["us_native","eu_native"],indirect=True)
+@pytest.mark.parametrize("changed_link",["hostedUrl","applyUrl","missing_apply","cross_region"])
+def test_lever_both_advertised_links_must_match_before_browser(isolated,changed_link):
+    conn,root,answers,_=isolated
+    data={"id":ROUTE.requisition,"text":POST["title"],"hostedUrl":URL,"applyUrl":FORM,
+          "categories":{"location":"US"},"workplaceType":"remote",
+          "salaryRange":{"currency":"USD","min":120000,"max":140000,"interval":"year"},
+          "descriptionPlain":DESC.strip()}
+    if changed_link == "missing_apply":
+        data.pop("applyUrl")
+    elif changed_link == "cross_region":
+        data["applyUrl"]=FORM.replace(ROUTE.host,
+            "jobs.eu.lever.co" if ROUTE.provider=="lever" else "jobs.lever.co")
+    else:
+        data[changed_link]=data[changed_link].replace(ROUTE.requisition,"11111111-1111-4111-1111-111111111111")
+    def api(req):
+        assert req.method == "GET" and str(req.url).split("?")[0] == ROUTE.api_url
+        return httpx.Response(200,json=data)
+    def no_browser(*args,**kwargs):
+        pytest.fail("Conflicting provider identity reached browser")
+    with httpx.Client(transport=httpx.MockTransport(api),trust_env=False) as client:
+        with pytest.raises(ValueError,match="destination differs"):
+            workflow.inspect_or_submit(conn,POST["url"],client=client,material_root=root,
+                answer_root=answers,browser_factory=no_browser)
+    assert ledger.report(conn)["counts"] == {}
+
+
+def test_conflicting_stored_requisition_is_manual_only():
+    from applypilot.apply.provider_qualification import describe
+    job={**POST,"application_url":URL.replace(ROUTE.requisition,"123")}
+    assert describe(job,[ROUTE.permission])["status"] == "manual_only"
