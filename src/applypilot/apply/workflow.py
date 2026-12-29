@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from applypilot.apply import approved_answers as answers, ledger
+from applypilot.apply import approved_answers as answers, ledger, authority
 from applypilot.apply.safe_routes import approved_route, current_posting, application_keys, route_for
 from applypilot.apply.native_browser import NativeBrowser, build_plan
 from applypilot.jobgetter_policy import assess, load_policy
@@ -131,7 +131,19 @@ def refresh(conn, url, answer_data, client=None):
 
 def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=False,
                       material_root=None, answer_root=None, client=None, browser_factory=NativeBrowser,
-                      confirm=input, display=print):
+                      confirm=input, display=print, stop_requested=lambda:False):
+    # One per-database kernel lease across GUI, CLI and direct workflow usage.
+    # Avoid holding any database transaction over a browser/network call.
+    with authority.application_lock(conn):
+        return _inspect_or_submit(conn,url,live_submit=live_submit,min_score=min_score,
+            headless=headless,material_root=material_root,answer_root=answer_root,
+            client=client,browser_factory=browser_factory,confirm=confirm,display=display,
+            stop_requested=stop_requested)
+
+
+def _inspect_or_submit(conn, url, *, live_submit, min_score, headless,
+                      material_root, answer_root, client, browser_factory,
+                      confirm, display, stop_requested):
     """One job only. No typing/upload/click in preview. Explicit confirmation
     is bound to the exact live job, approved answers and verified bundle.
     """
@@ -139,6 +151,10 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
     material_root=Path(material_root) if material_root is not None else root_path()
     answer_root=Path(answer_root) if answer_root is not None else application_root()
     job=job_for(conn,url)
+    generation=authority.status(conn)["generation"]
+    if live_submit:
+        authority.check_generation(conn,generation)
+        authority.check_job(conn,job)
     answer_id,data=answers.load(answer_root)
     route,bundle,policy=verify_eligibility(conn,job,material_root,data,min_score)
     own=client is None
@@ -175,10 +191,15 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
             display("Review all answers before authorizing their transmission:")
             for op in plan["operations"]:
                 display(safe_display(op["label"])+": "+safe_display(op.get("display",op["value"])))
+            initial_inputs=authority.inputs_hash(answer_id,bundle["bundle_id"],plan,policy,min_score)
+            binding=authority.new_binding(generation,job,initial_inputs)
             challenge="SUBMIT "+route.requisition
             display("Confirm that the vacancy, compensation, location, qualifications, route permissions, attachments and every answer are acceptable.")
             if confirm("Type "+challenge+" to submit once (anything else cancels): ").strip()!=challenge:
                 return {**result,"status":"cancelled"}
+            if stop_requested():
+                return {**result,"status":"cancelled"}
+            authority.check_generation(conn,generation)
             # Revalidate sources, exact posting, answers, and material bytes after the human review.
             fresh=job_for(conn,job["url"])
             fresh_id,fresh_answers=answers.load(answer_root)
@@ -189,13 +210,41 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
             _,_,again_hash=current_posting(client,route,fresh,fresh_policy)
             if again_hash!=live_hash:
                 raise ValueError("Live posting changed during review")
-            attempt=ledger.reserve(conn,fresh,bundle["bundle_id"],route.key)
+            if authority.inputs_hash(fresh_id,fresh_bundle["bundle_id"],plan,fresh_policy,min_score)!=initial_inputs:
+                raise ValueError("Application configuration changed during review")
+            if stop_requested():
+                return {**result,"status":"cancelled"}
+            attempt=ledger.reserve(conn,fresh,bundle["bundle_id"],route.key,binding=binding)
             # Network writes remain blocked while controls are populated.
             browser.fill(plan,fresh_bundle)
             if answers.load(answer_root)[0]!=answer_id or latest_valid(conn,material_root,job_for(conn,job["url"]))["bundle_id"]!=bundle["bundle_id"]:
                 raise ValueError("Approved inputs changed before submission")
+            if stop_requested():
+                ledger.transition(conn,attempt,"cancelled",reason="stop requested")
+                return {**result,"status":"cancelled","attempt_id":attempt}
+            authority.check_generation(conn,generation)
             ledger.transition(conn,attempt,"submitting")
             submitting=True
+            def claim():
+                if stop_requested():
+                    raise ValueError("Stop requested")
+                # Re-read approved files and configuration at the request boundary.
+                current=job_for(conn,job["url"])
+                current_id,current_answers=answers.load(answer_root)
+                current_bundle=latest_valid(conn,material_root,current)
+                if not current_bundle or approved_route(current,current_answers["approved_routes"])!=route:
+                    raise ValueError("Approved inputs changed before POST")
+                current_policy=load_policy()
+                _,_,final_hash=current_posting(client,route,current,current_policy)
+                if final_hash!=live_hash or stop_requested():
+                    raise ValueError("Posting changed or stop requested before POST")
+                digest=authority.inputs_hash(current_id,current_bundle["bundle_id"],plan,current_policy,min_score)
+                authority.claim_post(conn,attempt,binding["token"],digest,route.key)
+            if isinstance(browser,NativeBrowser):
+                browser.authorize_post=claim
+            else:
+                # Internal synthetic/test control ports cannot bypass the claim.
+                claim()
             confirmed=browser.submit(plan)
             receipt=getattr(browser,"observation",None)
             if confirmed:

@@ -212,6 +212,7 @@ def gen_prompt(target_url: str, min_score: int = 7,
     Returns:
         Path to the generated prompt file, or None if no job found.
     """
+    raise RuntimeError("Legacy unrestricted application prompts are disabled in JobGetter3000")
     job = acquire_job(target_url=target_url, min_score=min_score, worker_id=worker_id)
     if not job:
         return None
@@ -298,6 +299,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         'applied', 'expired', 'captcha', 'login_issue',
         'failed:reason', or 'skipped'.
     """
+    raise RuntimeError("Legacy unrestricted application execution is disabled in JobGetter3000")
     # Read tailored resume text
     resume_path = job.get("tailored_resume_path")
     txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
@@ -662,6 +664,7 @@ def main(limit: int = 1, target_url: str | None = None,
         poll_interval: Seconds between DB polls when queue is empty.
         workers: Number of parallel workers (default 1).
     """
+    raise RuntimeError("Legacy unrestricted application execution is disabled in JobGetter3000")
     global POLL_INTERVAL
     POLL_INTERVAL = poll_interval
     _stop_event.clear()

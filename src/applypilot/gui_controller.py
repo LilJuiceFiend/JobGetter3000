@@ -187,7 +187,7 @@ class Controller:
                 if self.cancel.is_set():
                     return {"status":"cancelled"}
                 return workflow.inspect_or_submit(conn,url,live_submit=submit,
-                    min_score=budget.settings()["min_score"],headless=True,confirm=confirm,display=display)
+                    min_score=budget.settings()["min_score"],headless=True,confirm=confirm,display=display,stop_requested=self.cancel.is_set)
         self.start("application_review" if submit else "inspection",work)
 
     def respond(self,nonce,reply):
