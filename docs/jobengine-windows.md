@@ -31,7 +31,7 @@ once, without overwriting any earlier backups:
 The installer fetches main itself thereafter, refuses dirty/non-main or
 unexpected repositories, and never resets local changes. It installs the
 reviewed source into a new independent runtime, checks dependencies and
-imports, then switches the deployment receipt only after successful
+imports, stages matching Chromium and runs an offline browser fixture, then switches the deployment receipt only after successful
 migration or update backup. Failed updates keep the old runtime selected.
 First-time migration requires explicit confirmation that legacy processes
 are stopped. The installer checks the local Ollama API directly (without a system proxy)
@@ -61,12 +61,13 @@ No automatic search or application submission is started by installation.
 The GUI opens and waits for user action. The migration starts with
 application attempts set to zero. No application budget change occurs
 during updates. Optional switches for Start-JobEngine.ps1:
--LocalOnly, -Benchmark, -ConfigureCloud, -CloudProbe, -NoPause.
+-LocalOnly, -Benchmark, -ConfigureCloud, -CloudProbe, -Readiness, -NoPause.
+See [Pass 8.4 readiness](pass-8.4-readiness.md) for the release-scoped browser, synthetic provider checks and upgrade verification.
 
 For later updates: close JobGetter3000, merge approved changes on GitHub,
 then run Install-JobEngine.ps1 again. A shared OS lock prevents updating
-while the permanent launcher holds the runtime open. The same commit and
-model normally skip rebuilding. A changed commit creates a new venv and
+while the permanent launcher holds the runtime open. Pass 8.4 also holds a Python-child runtime lock if PowerShell exits unexpectedly. The same commit and
+model normally skip rebuilding only when the pinned browser is ready. A changed commit creates a new venv and
 copies the runtime helper scripts; it does not depend on a mutable
 checkout for everyday use. The two root scripts themselves stay stable;
 if a later PR changes them, explicitly copy the reviewed versions again.

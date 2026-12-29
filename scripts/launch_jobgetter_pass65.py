@@ -10,7 +10,7 @@ from getpass import getpass
 from dotenv import dotenv_values
 
 GOOGLE = "https://generativelanguage.googleapis.com/v1beta/openai"
-KEYS = ("JOBGETTER_CLOUD_SUMMARY", "GEMINI_API_KEY", "LLM_API_KEY",
+KEYS = ("JOBGETTER_CLOUD_SUMMARY", "JOBGETTER_CLOUD_SUMMARY_SHA256", "GEMINI_API_KEY", "LLM_API_KEY",
         "OPENAI_API_KEY", "LLM_URL", "USAJOBS_API_KEY", "USAJOBS_EMAIL",
         "ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
@@ -71,33 +71,42 @@ def activate(data, local_only):
         raise ValueError("Cloud summary changed or key missing; reconfigure before use.")
     os.environ["GEMINI_API_KEY"] = cfg["key"]
     os.environ["JOBGETTER_CLOUD_SUMMARY"] = str(summary)
+    os.environ["JOBGETTER_CLOUD_SUMMARY_SHA256"] = cfg["sha256"]
     print("CLOUD FIRST: Gemini scoring enabled; Ollama fallback remains available.")
     print("Configuration verified locally; actual provider availability is confirmed by a cloud probe or scoring result.")
 
 
 def probe():
     from applypilot.jobgetter_router import make_router
+    from applypilot.readiness import model_probe
     router = make_router()
     try:
-        def validate(value):
-            if value.strip() != "OK":
-                raise ValueError("Unexpected probe response")
-            return value
-        messages = [{"role": "user", "content": "Return only OK."}]
-        _, model = router.complete("score", messages, messages, validate, max_tokens=32)
-        print("Probe returned model: " + model)
-        if model not in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
-            raise ValueError("Cloud probe fell back locally; check key, model availability and quota.")
+        print(json.dumps(model_probe(router, cloud=True)))
     finally:
         router.close()
 
 
 def main():
     data = Path(os.environ["APPLYPILOT_DIR"])
+    # Permanent launcher supplies this path; hold it in the Python child,
+    # not just in PowerShell, for the entire process lifetime.
+    lock = os.getenv("JOBGETTER_RUNTIME_LOCK")
+    if lock:
+        from applypilot.operations_budget import process_lock
+        with process_lock(Path(lock)):
+            return launch(data)
+    return launch(data)
+
+
+def launch(data):
     mode = sys.argv[1]
     if mode == "configure":
         configure(data, Path(sys.argv[2]))
         return
+    if mode == "readiness":
+        activate(data, True)
+        from applypilot.readiness import main as readiness
+        raise SystemExit(readiness(["local-model"]))
     if mode not in {"cloud", "local", "probe"}:
         raise ValueError("Unsupported launch mode.")
     activate(data, mode == "local")
@@ -114,7 +123,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
         # Never dump exception details that could contain a credential.
         if isinstance(exc, ValueError) and exc.args and isinstance(exc.args[0], str):
             # JSONDecodeError may contain input context; do not echo arbitrary

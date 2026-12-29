@@ -7,6 +7,7 @@ is charged even on error, so retries/restarts do not silently reset budgets.
 from __future__ import annotations
 
 import json
+import hashlib
 from contextlib import closing
 import logging
 import os
@@ -56,7 +57,18 @@ def approved_summary():
     path = os.getenv("JOBGETTER_CLOUD_SUMMARY")
     if not path:
         return None
-    summary = Path(path).read_text(encoding="utf-8-sig").strip()
+    expected = os.getenv("JOBGETTER_CLOUD_SUMMARY_SHA256")
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        if not expected:
+            raise
+        log.warning("Approved cloud summary unavailable; using local assessment only")
+        return None
+    if expected and hashlib.sha256(raw).hexdigest() != expected:
+        log.warning("Approved cloud summary changed; using local assessment only")
+        return None
+    summary = raw.decode("utf-8-sig").strip()
     if not summary or len(summary) > 6000:
         raise ValueError("Approved cloud summary must contain 1–6000 characters")
     return summary
@@ -116,7 +128,16 @@ def json_response(text):
         if len(lines) < 3 or lines[0] not in ("```", "```json") or lines[-1] != "```":
             raise ValueError("Invalid JSON fence")
         text = "\n".join(lines[1:-1])
-    return json.loads(text)
+    def pairs(items):
+        obj = {}
+        for key, value in items:
+            if key in obj:
+                raise ValueError("Duplicate JSON key")
+            obj[key] = value
+        return obj
+    def nonfinite(_):
+        raise ValueError("Non-finite JSON value")
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite)
 
 
 class Router:
@@ -124,7 +145,7 @@ class Router:
         self.quota = quota
         self.sleep = sleep
         self.stop_requested = lambda:False
-        self.http = httpx.Client(timeout=60, transport=transport, trust_env=False)
+        self.http = httpx.Client(timeout=60, transport=transport, trust_env=False, follow_redirects=False)
         self.attempts = []
         self.request_counts={"cloud":0,"local":0}
         self.last_failure_kind="Model assessment failed"
@@ -144,10 +165,19 @@ class Router:
         })
         response.raise_for_status()
         data = response.json()
-        choice = data["choices"][0]
+        choices = data["choices"]
+        if not isinstance(choices, list) or len(choices) != 1:
+            raise ValueError("Expected one model response")
+        choice = choices[0]
         if choice.get("finish_reason") not in ("stop", None):
             raise ValueError("Incomplete model response")
-        return choice["message"]["content"]
+        message = choice["message"]
+        if message.get("tool_calls") or message.get("function_call") or message.get("refusal"):
+            raise ValueError("Tool or refusal response not supported")
+        content = message["content"]
+        if not isinstance(content, str) or not content.strip() or len(content) > 256_000:
+            raise ValueError("Invalid model response content")
+        return content
 
     def complete(self, task, local_messages, cloud_messages, validate, max_tokens=2048):
         """Validate every response before accepting it. Never send local_messages to cloud."""
