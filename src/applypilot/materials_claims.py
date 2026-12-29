@@ -65,7 +65,14 @@ def validate_claims(text, library):
         raise ValueError("Invalid claim library schema")
     if library.get("cover_style","direct") not in ("direct","hello","formal","brief"):
         raise ValueError("Unknown cover style")
-    if library["version"] != 1 or library["source_text_sha256"] != expected["source_text_sha256"]:
+    # Accept the exact source or its uniform LF/CRLF representation.
+    # Snapshot manifests still authenticate the original bytes and library.
+    hashes = {expected["source_text_sha256"]}
+    lf = text.replace("\r\n", "\n")
+    crlf = lf.replace("\n", "\r\n")
+    if "\r" not in lf and text in (lf, crlf):
+        hashes.update(sha(value.encode("utf-8")) for value in (lf, crlf))
+    if library["version"] != 1 or library["source_text_sha256"] not in hashes:
         raise ValueError("Claim library does not match the approved original text")
     if not isinstance(library["groups"], list):
         raise ValueError("Invalid claim groups")
