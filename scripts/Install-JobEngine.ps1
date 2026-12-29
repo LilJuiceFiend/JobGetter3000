@@ -8,6 +8,7 @@ $root = Join-Path $homeRoot 'deployment'
 $receipt = Join-Path $root 'deployment.json'
 $data = Join-Path $root 'data'
 $lock = $null
+$runtimeLock = $null
 $exitCode = 1
 $stage = 'initial checks'
 function Assert-OllamaModel([string]$ModelName, [string]$TagsUri = 'http://127.0.0.1:11434/api/tags') {
@@ -41,6 +42,26 @@ function Assert-OllamaModel([string]$ModelName, [string]$TagsUri = 'http://127.0
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
+}
+function Test-ReadyRelease([string]$Release) {
+    Assert-NoReparse $Release
+    Assert-NoReparse (Join-Path $Release "browsers")
+    $pythonExe = Join-Path $Release 'venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $Release 'launch.py') -PathType Leaf)) { return $false }
+    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $Release 'browsers'
+    & $pythonExe -I -m applypilot.readiness verify-browser --release $Release | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+function Install-ReadyBrowser([string]$PythonExe, [string]$Release) {
+    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $Release 'browsers'
+    Invoke-Checked $PythonExe @('-I','-m','playwright','install','chromium')
+    Invoke-Checked $PythonExe @('-I','-m','applypilot.readiness','browser-smoke','--release',$Release)
+}
+function Publish-ReadyRelease([string]$Temp, [string]$Receipt, [string]$Previous, [string]$Release) {
+    if (-not (Test-ReadyRelease $Release)) { throw 'Staged browser readiness failed; deployment receipt not changed.' }
+    if (Test-Path -LiteralPath $Receipt) { [IO.File]::Replace($Temp,$Receipt,$Previous) }
+    else { [IO.File]::Move($Temp,$Receipt) }
 }
 function Assert-NoReparse([string]$Path) {
     $p = [IO.Path]::GetFullPath($Path)
@@ -105,6 +126,10 @@ try {
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         Invoke-Checked 'icacls.exe' @($root,'/inheritance:r','/grant:r',('*'+$sid+':(OI)(CI)F'),'*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F')
     }
+    # A child GUI may survive termination of its PowerShell launcher. Its own
+    # OS lock prevents an installer from proceeding even if launcher.lock is free.
+    Assert-NoReparse (Join-Path $root 'runtime.lock')
+    $runtimeLock = [IO.File]::Open((Join-Path $root 'runtime.lock'),'OpenOrCreate','ReadWrite','None')
     $previous = $null
     if (-not $first) {
         $previous = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
@@ -136,12 +161,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $commit -cne $upstream) { throw 'Local main differs from approved origin/main.' }
     $stage = 'Ollama model check'
     Write-Host "Checking local Ollama model $Model..."
-    Assert-OllamaModel $Model
+    try { Assert-OllamaModel $Model } catch { Write-Warning "Local model unavailable; install may proceed, but local inference requires Ollama." }
     if ($previous -and $previous.commit -eq $commit -and $previous.model -eq $Model -and
         $previous.PSObject.Properties.Name -contains 'release') {
         $existing = Join-Path $root $previous.release
-        if ((Test-Path -LiteralPath (Join-Path $existing 'venv\Scripts\python.exe')) -and
-            (Test-Path -LiteralPath (Join-Path $existing 'launch.py'))) {
+        if ($previous.release -match '^releases\\[a-f0-9]{12}-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$' -and
+            $previous.PSObject.Properties.Name -contains 'readiness' -and $previous.readiness -eq 1 -and
+            (Test-ReadyRelease $existing)) {
             Write-Host 'Already on the latest version. No data or dependencies changed.'
             $skip = $true
         } else { $skip = $false }
@@ -168,6 +194,8 @@ try {
         $env:APPLYPILOT_DIR = $data
         $env:JOBGETTER_ROUTING = '1'
         Invoke-Checked $exe @('-I','-c','import applypilot.jobgetter_gui, applypilot.jobgetter_benchmark')
+        $stage = 'Pinned Chromium provisioning and offline smoke'
+        Install-ReadyBrowser $exe $release
         $stage = 'Data migration or upgrade snapshot'
         Write-Host 'Validating private data backup...'
         if ($first) {
@@ -181,12 +209,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Dependency receipt failed.' }
         $stage = 'Deployment receipt publication'
         $temp = Join-Path $root ('deployment-' + $stamp + '.json')
-        @{commit=$commit;model=$Model;release=$relative;created=(Get-Date).ToString('o')} |
+        @{commit=$commit;model=$Model;release=$relative;readiness=1;created=(Get-Date).ToString('o')} |
             ConvertTo-Json | Set-Content -LiteralPath $temp -Encoding UTF8
-        if ($first) { [IO.File]::Move($temp,$receipt) }
-        else {
-            [IO.File]::Replace($temp,$receipt,(Join-Path $root ('previous-' + $stamp + '.json')))
-        }
+        Publish-ReadyRelease $temp $receipt (Join-Path $root ('previous-' + $stamp + '.json')) $release
     }
     # The old desktop shortcut remains available. Only manage our stable name.
     $stage = 'Desktop shortcut'
@@ -213,6 +238,7 @@ try {
     Write-Host ('Installation stopped during '+$stage+': '+$_.Exception.Message) -ForegroundColor Red
     Write-Host 'Do not delete the old installation or any private backup.'
 } finally {
+    if ($null -ne $runtimeLock) { $runtimeLock.Dispose() }
     if ($null -ne $lock) { $lock.Dispose() }
     if (-not $NoPause) { [void](Read-Host 'Press Enter to close') }
 }

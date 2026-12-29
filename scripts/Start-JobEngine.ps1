@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$LocalOnly,[switch]$Benchmark,[switch]$ConfigureCloud,[switch]$CloudProbe,[switch]$NoPause)
+param([switch]$LocalOnly,[switch]$Benchmark,[switch]$ConfigureCloud,[switch]$CloudProbe,[switch]$Readiness,[switch]$NoPause)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Join-Path $PSScriptRoot 'deployment'
@@ -52,17 +52,32 @@ try {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-Path -LiteralPath $bootstrap -PathType Leaf)) {
         throw 'Installed runtime incomplete. Do not delete data; inspect the installation.'
     }
-    Assert-OllamaModel $settings.model
+    try { Assert-OllamaModel $settings.model } catch { Write-Warning "Local Ollama model unavailable; review and configured cloud work remain available. Local inference will be held until Ollama is ready." }
     Set-Location -LiteralPath $root
     $env:APPLYPILOT_DIR = $data
     $env:JOBGETTER_ROUTING = '1'
     $env:JOBGETTER_LOCAL_URL = 'http://127.0.0.1:11434/v1'
     $env:JOBGETTER_LOCAL_MODEL = $settings.model
-    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'browsers'
+    if ($settings.PSObject.Properties.Name -contains 'readiness' -and $settings.readiness -eq 1) {
+        $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $release 'browsers'
+        & $exe -I -m applypilot.readiness verify-browser --release $release
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Chromium readiness failed. Rerun Install-JobEngine.ps1 to stage a repair.' }
+    } else {
+        # Keep previously selected releases usable if an update fails before publication.
+        $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'browsers'
+        Write-Warning 'This is the earlier runtime, without Pass 8.4 readiness certification. Update before relying on browser operations.'
+        if ($Readiness) { throw 'Install Pass 8.4 before running readiness diagnostics.' }
+    }
+    $env:JOBGETTER_RUNTIME_LOCK = Join-Path $root 'runtime.lock'
     Write-Host ('JobGetter3000 | '+$settings.commit.Substring(0,12))
     $config = Join-Path $data 'cloud-config.json'
     $summary = Join-Path $data 'cloud-summary.txt'
-    if ($ConfigureCloud) {
+    if ($Readiness) {
+        & $exe -I -m applypilot.readiness browser-smoke --release $release
+        if ($LASTEXITCODE -ne 0) { throw 'Offline browser smoke failed.' }
+        & $exe -I $bootstrap readiness
+        $code = $LASTEXITCODE
+    } elseif ($ConfigureCloud) {
         & $exe -I $bootstrap configure (Join-Path $root 'backups')
         $code = $LASTEXITCODE
     } elseif ($CloudProbe) {

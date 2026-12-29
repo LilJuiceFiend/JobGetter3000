@@ -198,3 +198,27 @@ def test_real_chromium_material_rendering(approved):
     verified=verify_bundle(root,JOB,bid)
     assert "cover.pdf" in verified["paths"]
     assert verified["paths"]["resume.pdf"].read_bytes().startswith(b"%PDF")
+
+
+@pytest.mark.parametrize("source_ending,review_ending", [("\n", "\r\n"), ("\r\n", "\n"), ("\n", "\n"), ("\r\n", "\r\n")])
+def test_cross_platform_claim_approval(tmp_path, source_ending, review_ending):
+    source = TEXT.replace("\n", source_ending)
+    reviewed = TEXT.replace("\n", review_ending)
+    library = draft_claims(reviewed)
+    txt, pdf, claims = (tmp_path / name for name in ("resume.txt", "resume.pdf", "claims.json"))
+    txt.write_bytes(source.encode("utf-8"))
+    pdf.write_bytes(make_pdf(TEXT))
+    claims.write_text(json.dumps(library), encoding="utf-8")
+    root = tmp_path / "private"
+    aid = snapshot(root, txt, pdf, claims)
+    assert load_approval(root) == (aid, source, pdf.read_bytes(), library)
+    assert snapshot(root, txt, pdf, claims) == aid
+    with pytest.raises(ValueError):
+        validate_claims(source.replace("40 users", "41 users"), library)
+    with pytest.raises(ValueError):
+        validate_claims(source.rstrip("\r\n"), library)
+    # Even harmless newline changes after approval must fail byte integrity.
+    other = "\r\n" if source_ending == "\n" else "\n"
+    (root / "approvals" / aid / "resume.txt").write_bytes(TEXT.replace("\n", other).encode("utf-8"))
+    with pytest.raises(ValueError, match="integrity"):
+        load_approval(root)

@@ -18,7 +18,24 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -e '.[dev,gui]'
       - run: python -m compileall -q scripts/migrate_jobgetter_pass65.py scripts/launch_jobgetter_pass65.py
-      - run: python -m pytest tests/test_jobgetter_pass65.py tests/test_jobengine_deployment.py -q
+      - name: Provision pinned Chromium in isolated Windows release
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP 'jobgetter-readiness'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $release 'browsers'
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Browser provisioning failed' }
+          python -m applypilot.readiness browser-smoke --release $release
+          if ($LASTEXITCODE -ne 0) { throw 'Offline browser smoke failed' }
+          python -m applypilot.readiness verify-browser --release $release
+          if ($LASTEXITCODE -ne 0) { throw 'Browser readiness receipt failed' }
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JOBGETTER_WINDOWS_RELEASE=$release" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - run: python -m pytest tests/test_jobgetter_pass65.py tests/test_jobengine_deployment.py tests/test_jobgetter_readiness.py -q
+      - name: Run guarded SIMULATED application matrix on Windows
+        if: runner.os == 'Windows'
+        run: python scripts/simulate_applications.py --browser
       - name: Parse PowerShell deployment scripts
         if: runner.os == 'Windows'
         shell: powershell
