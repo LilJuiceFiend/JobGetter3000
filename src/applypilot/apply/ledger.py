@@ -29,6 +29,9 @@ def initialize(conn):
         CREATE TABLE IF NOT EXISTS jobgetter_application_identities (
             identity TEXT PRIMARY KEY, attempt_id TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS jobgetter_application_receipts (
+            attempt_id TEXT PRIMARY KEY, observation_json TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS jobgetter_application_events (
             id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
             state TEXT NOT NULL, at TEXT NOT NULL, reason TEXT
@@ -90,10 +93,10 @@ def reserve(conn, job, bundle_id, route_key):
         raise
 
 
-def transition(conn, aid, target, reason=None, evidence=None):
+def transition(conn, aid, target, reason=None, evidence=None, receipt=None):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT state,job_url,bundle_id FROM jobgetter_application_attempts WHERE id=?", (aid,)).fetchone()
+        row = conn.execute("SELECT state,job_url,bundle_id,route_key FROM jobgetter_application_attempts WHERE id=?", (aid,)).fetchone()
         if not row or target not in TRANSITIONS.get(row["state"], set()):
             raise ValueError("Invalid application transition")
         stamp = now()
@@ -101,6 +104,12 @@ def transition(conn, aid, target, reason=None, evidence=None):
             raise ValueError("Positive provider confirmation required")
         if target == "manual_applied" and evidence != "user_attestation":
             raise ValueError("Manual submission requires explicit user attestation")
+        if receipt is not None:
+            from applypilot.apply.receipt import validated
+            if target not in ("submitted","uncertain"):
+                raise ValueError("Receipt only allowed for a submission outcome")
+            encoded=validated(receipt,row["route_key"],target)
+            conn.execute("INSERT INTO jobgetter_application_receipts VALUES (?,?)",(aid,encoded))
         conn.execute("""UPDATE jobgetter_application_attempts SET state=?,updated_at=?,reason=?,evidence=?
             WHERE id=?""", (target,stamp,reason,evidence,aid))
         conn.execute("INSERT INTO jobgetter_application_events(attempt_id,state,at,reason) VALUES(?,?,?,?)",
@@ -163,8 +172,19 @@ def recover(conn):
         raise
 
 
+def receipt_for(conn, aid):
+    import json
+    row=conn.execute("SELECT observation_json FROM jobgetter_application_receipts WHERE attempt_id=?",(aid,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
 def report(conn):
-    return {"counts":{row[0]:row[1] for row in conn.execute(
+    import json
+    observations=[{"attempt_id":row[0],"state":row[1],"observation":json.loads(row[2])}
+                  for row in conn.execute("""SELECT a.id,a.state,r.observation_json
+                    FROM jobgetter_application_receipts r JOIN jobgetter_application_attempts a ON a.id=r.attempt_id
+                    ORDER BY a.updated_at DESC,a.id LIMIT 50""")]
+    return {"receipt_observations":observations,"counts":{row[0]:row[1] for row in conn.execute(
                 "SELECT state,COUNT(*) FROM jobgetter_application_attempts GROUP BY state")},
             "unresolved":[dict(row) for row in conn.execute("""SELECT id,job_url,state,reason,updated_at
                 FROM jobgetter_application_attempts WHERE state IN ('reserved','submitting','uncertain','reserved_recovered')

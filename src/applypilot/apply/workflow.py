@@ -145,6 +145,7 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
     client=client or httpx.Client(timeout=20,follow_redirects=False,trust_env=False)
     attempt=None
     submitting=False
+    browser=None
     try:
         live,decision,live_hash=current_posting(client,route,job,policy)
         if not equivalent_posting(job,live):
@@ -196,16 +197,22 @@ def inspect_or_submit(conn, url, *, live_submit=False, min_score=8, headless=Fal
             ledger.transition(conn,attempt,"submitting")
             submitting=True
             confirmed=browser.submit(plan)
+            receipt=getattr(browser,"observation",None)
             if confirmed:
-                ledger.transition(conn,attempt,"submitted",evidence="provider_confirmation")
+                ledger.transition(conn,attempt,"submitted",evidence="provider_confirmation",receipt=receipt)
                 return {**result,"status":"submitted","attempt_id":attempt}
-            ledger.transition(conn,attempt,"uncertain",reason="no positive provider confirmation")
+            ledger.transition(conn,attempt,"uncertain",reason="no positive provider confirmation",receipt=receipt)
             return {**result,"status":"uncertain","attempt_id":attempt}
     except BaseException as exc:
         if attempt:
             try:
+                observed=getattr(browser,"observation",None) if submitting else None
+                # A failed success commit must not be retried as success; keep
+                # the reservation uncertain even when a heading was observed.
+                if observed and observed["outcome"]=="confirmed_heading":
+                    observed={**observed,"outcome":"interrupted"}
                 ledger.transition(conn,attempt,"uncertain" if submitting else "review_required",
-                                  reason=type(exc).__name__)
+                                  reason=type(exc).__name__,receipt=observed)
             except Exception:
                 # A persisted reservation/submitting row still blocks duplicates.
                 pass
