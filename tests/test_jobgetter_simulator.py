@@ -770,3 +770,19 @@ def test_conflicting_stored_requisition_is_manual_only():
     from applypilot.apply.provider_qualification import describe
     job={**POST,"application_url":URL.replace(ROUTE.requisition,"123")}
     assert describe(job,[ROUTE.permission])["status"] == "manual_only"
+
+
+@pytest.mark.parametrize("isolated",VARIANTS,indirect=True)
+def test_shadow_real_browser_inspects_only_exact_get(isolated,rejecting_proxy):
+    from applypilot.shadow import ShadowBrowser
+    # Same synthetic transport plus real Chromium and rejecting loopback
+    # proxy. MRO sends the fixture Route through ShadowBrowser's extra guard.
+    class ReadOnlyFixture(ChromiumFixture,ShadowBrowser):
+        pass
+    employer=Employer("direct")
+    with ReadOnlyFixture(ROUTE,employer,rejecting_proxy) as browser:
+        snapshot=browser.inspect()
+        assert snapshot["forms"] and browser.post_count==0
+        with pytest.raises(RuntimeError):
+            browser.submit({})
+    assert employer.calls==[("GET",FORM)]
