@@ -16,8 +16,10 @@ LEVER_HOSTS = {"jobs.lever.co", "jobs.eu.lever.co"}
 
 def https_parts(url):
     try:
-        p = urlsplit(url or "")
-        if p.scheme != "https" or not p.hostname or p.username or p.password or p.port not in (None,443):
+        if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url) or "\\" in url:
+            return None
+        p = urlsplit(url)
+        if p.scheme != "https" or not p.hostname or p.username is not None or p.password is not None or p.port not in (None,443):
             return None
         return p
     except (TypeError, ValueError):
@@ -112,10 +114,12 @@ def current_posting(client, route, job, policy=None, *, allow_title_change=False
         live = next(normalize("greenhouse",route.tenant,{"jobs":[data]}))
     else:
         live = next(normalize("lever",route.tenant,[data]))
-    link = live.get("application_url") or live.get("url")
-    linked = route_for(link)
-    if not linked or linked.key != route.key:
-        raise ValueError("Live posting application destination differs")
+    # Both advertised links must describe the same exact requisition. A
+    # correct applyUrl must not mask an unrelated hostedUrl (or vice versa).
+    for link in (live.get("url"), live.get("application_url") if route.provider != "greenhouse" else live.get("url")):
+        linked = route_for(link)
+        if not linked or linked.key != route.key:
+            raise ValueError("Live posting application destination differs")
     if not allow_title_change and normalize_title(live["title"]) != normalize_title(job.get("title")):
         raise ValueError("Live posting title differs; refresh job and materials")
     if not live.get("full_description") or len(live["full_description"]) < 100:

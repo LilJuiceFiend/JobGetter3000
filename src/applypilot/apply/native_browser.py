@@ -159,7 +159,11 @@ def build_plan(snapshot, route, answers, bundle):
 def confirmation_url(url, route):
     if not same_origin(url,route):
         return False
-    path=urlsplit(url).path.rstrip("/")
+    parts=urlsplit(url)
+    # Unqualified query/fragment variants can alter the receipt identity.
+    if parts.query or parts.fragment:
+        return False
+    path=parts.path.rstrip("/")
     base=urlsplit(route.posting_url).path.rstrip("/")
     return path in {base,base+"/apply",base+"/thanks",base+"/thank-you",base+"/confirmation",base+"/apply/thanks",base+"/apply/confirmation"}
 
