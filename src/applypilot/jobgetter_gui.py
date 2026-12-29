@@ -154,6 +154,33 @@ def create_app(token,port,controller=None):
         finally:
             close_connection()
 
+    @app.post("/api/shadow-run")
+    def shadow_run(body:dict):
+        from applypilot import shadow
+        from applypilot.database import init_db
+        if set(body) - {"limit","inspect_forms","permission_confirmed"}:
+            raise ValueError("Unknown shadow run option")
+        limit=body.get("limit",shadow.TARGET)
+        inspect=body.get("inspect_forms",False)
+        if type(limit) is not int or not 1<=limit<=shadow.TARGET or type(inspect) is not bool or (
+                inspect and body.get("permission_confirmed") is not True):
+            raise ValueError("Invalid shadow run options")
+        def work():
+            with budget.process_lock(operations.operation_root()/"operation.lock"):
+                return shadow.run(init_db(),limit=limit,inspect_forms=inspect,
+                    permission_confirmed=body.get("permission_confirmed") is True,
+                    stop_requested=ctl.cancel.is_set,notify=ctl.note)
+        ctl.start("shadow",work)
+        return {"status":"started"}
+
+    @app.post("/api/shadow-feedback")
+    def shadow_feedback(body:dict):
+        from applypilot import shadow
+        if set(body)!={"case_id","evidence_sha256","verdict"} or not all(isinstance(v,str) for v in body.values()):
+            raise ValueError("Invalid shadow feedback")
+        return ctl.short_action("shadow_feedback",lambda conn:shadow.review(
+            conn,body["case_id"],body["evidence_sha256"],body["verdict"])) or {"status":"started"}
+
     @app.post("/api/application")
     def application(body:dict):
         url=body.get("url")
