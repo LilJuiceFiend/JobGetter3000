@@ -152,9 +152,20 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
             except Exception:
                 state,reason="manual","Verification requires manual review"
         counts[state]+=1
+        from applypilot.purpose import professional_fit
+        guarded_ready=False
+        if state=="ready_to_apply" and answers:
+            try:
+                workflow.verify_eligibility(conn,job,material_root,answers,min_score)
+                guarded_ready=True
+            except Exception:
+                pass
         result.append({"url":job["url"],"application_url":job.get("application_url"),
                            "title":job.get("title"),"site":job.get("site"),"company":job.get("company"),
                            "score":job.get("fit_score"),"location":job.get("location"),
+                           "professional_fit":professional_fit(job,policy,autonomy_context),
+                           "assessment_summary":str(job.get("score_reasoning") or "")[:1800],
+                           "guarded_ready":guarded_ready,
                            "autonomy":autonomy.safe_evaluate(conn,job,autonomy_opts,policy,autonomy_context),
                            "provider_qualification":describe(job,answers["approved_routes"] if answers else ()),
                            "salary":job.get("salary"),"state":state,"reason":reason,
