@@ -59,7 +59,7 @@ def store(conn,job,result,now):
     from applypilot.availability import inactive
     if inactive(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
         return False
-    if current.get("fit_score") is not None:
+    if any(current.get(k) is not None for k in ("fit_score","fit_basis_points","fit_provenance")):
         prior_digest = digest
         try:
             prior = json.loads(current.get("fit_provenance") or "null")

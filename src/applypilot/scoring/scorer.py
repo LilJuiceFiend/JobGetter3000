@@ -215,7 +215,7 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
     }
 
 
-def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=lambda:None):
+def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=lambda:None, *, protect_history=False):
     from applypilot.jobgetter_router import approved_summary, make_router
     from applypilot.scoring.batch import score_batches
     from applypilot.scoring.review_requests import initialize,store
@@ -246,6 +246,12 @@ def _run_batched(conn, resume_text, jobs, stop_requested=lambda:False, progress=
                         retry.defer(conn,job,getattr(router,"last_failure_kind","Model assessment failed"))
                     errors += 1
                     continue
+                if protect_history:
+                    from applypilot.scoring.calibration import reassessment_still_safe
+                    if not reassessment_still_safe(conn,job):
+                        stale += 1
+                        errors += 1
+                        continue
                 if store(conn,job,result,now):
                     retry.clear(conn,job["url"],posting_hash(job))
                     scored += 1

@@ -179,6 +179,37 @@ class Router:
             raise ValueError("Invalid model response content")
         return content
 
+    def calibration_cloud(self, messages, validate, max_tokens=4096):
+        """One quota-reserved Gemini scoring request; absolutely no fallback."""
+        self.last_route = None
+        if self.stop_requested():
+            raise InterruptedError("Stop requested")
+        key = cloud_key()
+        if not key:
+            raise ValueError("Cloud credentials unavailable")
+        model = ROUTES["score"][0]
+        tokens = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + max_tokens
+        ok, _ = self.quota.reserve(model, tokens)
+        if not ok:
+            raise ValueError("Cloud calibration quota or cooldown")
+        try:
+            result = validate(self._request(GOOGLE, model, key, messages, max_tokens))
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status == 429:
+                try:
+                    delay = max(60, float(exc.response.headers.get("Retry-After", "60")))
+                except ValueError:
+                    delay = 60
+                self.quota.defer(model, delay)
+            elif status in (401, 403):
+                self.quota.defer(model, 86400)
+            elif 500 <= status <= 599:
+                self.quota.defer(model, 120)
+            raise
+        self.last_route = "cloud"
+        return result, model
+
     def complete(self, task, local_messages, cloud_messages, validate, max_tokens=2048):
         """Validate every response before accepting it. Never send local_messages to cloud."""
         self.last_route = None
