@@ -70,9 +70,11 @@ class Controller:
             from applypilot.shadow import report as shadow_report
             shadow=shadow_report(conn)
             shadow_cohorts={name:shadow_report(conn,cohort=name) for name in ("representative","promising")}
+            from applypilot.shadow_repair import latest_report as latest_repair
+            shadow_repair=latest_repair(conn)
             with self.lock:
                 self.cached={"report":report,"history":history,"legacy":legacy,"decisions":decisions,"runs":runs,
-                             "settings":budget.settings(cfg),"shadow":shadow,"shadow_cohorts":shadow_cohorts}
+                             "settings":budget.settings(cfg),"shadow":shadow,"shadow_cohorts":shadow_cohorts,"shadow_repair":shadow_repair}
 
     def safe_checkpoint(self):
         try:

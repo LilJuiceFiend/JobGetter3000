@@ -12,11 +12,11 @@ from applypilot import autonomy, duplicates, lifecycle
 from applypilot.apply import approved_answers, authority, ledger, workflow
 from applypilot.apply.native_browser import NativeBrowser, build_plan
 from applypilot.apply.provider_qualification import describe
-from applypilot.apply.safe_routes import application_keys, approved_route, current_posting
+from applypilot.apply.safe_routes import approved_route, current_posting
 from applypilot.materials import latest_valid, root_path
 from applypilot.materials_claims import canonical, sha
 
-VERSION = 2
+VERSION = 3
 TARGET = 100
 COHORTS = {"representative", "promising"}
 BULK_REASONS = {"Raw fit below autonomy threshold", "Disclosed lower compensation bound below autonomy minimum",
@@ -42,6 +42,7 @@ def initialize(conn):
         at TEXT NOT NULL, evidence_sha256 TEXT NOT NULL)""")
     for table, name, declaration in (
             ("jobgetter_shadow_runs", "cohort", "TEXT NOT NULL DEFAULT 'representative'"),
+            ("jobgetter_shadow_runs", "selection_json", "TEXT"),
             ("jobgetter_shadow_feedback", "method", "TEXT NOT NULL DEFAULT 'individual'")):
         if name not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
@@ -52,30 +53,13 @@ def _now():
     return datetime.now(UTC).isoformat()
 
 
-def _sample(conn, jobs, opts, limit, cohort="representative"):
+def _sample(conn, jobs, opts, limit, cohort="representative", *, cfg=None, policy=None, diagnostics=None):
     """One representative per connected exact identity group; balance provider
     and likely eligibility strata, favor verified publication freshness within
     each. This is a purposive sample, not a random population estimate.
     """
-    parent = list(range(len(jobs)))
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    owners = {}
-    links = duplicates.links(conn)
-    for i, job in enumerate(jobs):
-        keys = application_keys(job) | {"manual:" + links.get(job["url"], job["url"])}
-        for key in keys:
-            if key in owners:
-                parent[root(i)] = root(owners[key])
-            else:
-                owners[key] = i
-    automatic=duplicates.automatic_groups(conn,jobs)
-    positions={j["url"]:i for i,j in enumerate(jobs)}
-    for alias,canonical in automatic.items():
-        parent[root(positions[alias])]=root(positions[canonical])
+    from applypilot import investigation as inv
+    identities, automatic, links = inv.identity_groups(conn,jobs)
     ranks = {}
     def rank(job):
         if job["url"] in ranks:
@@ -91,17 +75,49 @@ def _sample(conn, jobs, opts, limit, cohort="representative"):
                   datetime(1970, 1, 1, tzinfo=UTC)).timestamp(), job["url"])
         return ranks[job["url"]]
     groups = {}
-    for i, job in enumerate(jobs):
-        key = root(i)
+    for job in jobs:
+        key = identities[job["url"]]
         if key not in groups or rank(job) < rank(groups[key]):
             groups[key] = job
     if cohort == "promising":
-        from applypilot.shadow_repair import active, recent
-        selected = [job for job in groups.values()
-                    if recent(job) and active(conn, job, automatic)
-                    and ((job.get("fit_basis_points") or 0) >= (opts or autonomy.DEFAULTS)["minimum_raw_fit_basis_points"]
-                         or (job.get("fit_basis_points") is None and (job.get("fit_score") or 0) >= 9))]
-        return sorted(selected, key=rank)[:limit], len(groups)
+        from applypilot.jobgetter_policy import load_policy, assess
+        policy=policy or load_policy()
+        opts=opts or autonomy.DEFAULTS
+        cfg=cfg or {}
+        funnel=inv.Funnel(list(groups.values()),distinct=len(groups))
+        ranked=[]
+        for job in groups.values():
+            reason=inv.active_reason(conn,job,automatic,links)
+            if reason:
+                funnel.excluded[reason]+=1
+                continue
+            funnel.active+=1
+            plausible,high,priority=inv.relevant(job,cfg,policy,funnel.now)
+            if plausible:
+                funnel.relevant+=1
+            freshness=inv.freshness(job,funnel.now)
+            if assess(job,policy)["state"]=="reject":
+                funnel.excluded["deterministic_policy_reject"]+=1
+            elif not plausible:
+                funnel.excluded["no_promising_fit_or_role_hint"]+=1
+            elif freshness not in inv.RECENT and not high:
+                funnel.excluded["older_or_undated_without_high_fit"]+=1
+            else:
+                ranked.append((inv.rank(job,high,priority,opts,funnel.now),job,freshness))
+        recent_runnable=any(fresh in inv.RECENT for _,_,fresh in ranked)
+        selected=[]
+        for _,job,fresh in sorted(ranked,key=lambda item:item[0]):
+            if recent_runnable and fresh not in inv.RECENT:
+                funnel.excluded["older_active_fallback_not_needed"]+=1
+            elif len(selected)>=limit:
+                funnel.excluded["bounded_sample_limit"]+=1
+            else:
+                selected.append(job)
+        if diagnostics is not None:
+            diagnostics.update(funnel.finish(selected,unit="distinct_identity_representatives"))
+            diagnostics["older_active_fallback_used"]=bool(selected and not recent_runnable)
+            diagnostics["stored_listing_rows"]=len(jobs)
+        return selected, len(groups)
     strata = defaultdict(deque)
     for job in sorted(groups.values(), key=rank):
         provider = describe(job)["provider"] or "unknown"
@@ -181,7 +197,8 @@ def _evidence(conn, job, opts, policy, context, answer_id, answers, material_roo
     conflict = bool(ledger.find_conflict(conn, job))
     # Independently fence protected identity even if the advisory evaluator regresses.
     from applypilot.shadow_repair import compensation_evidence
-    evidence = {"version": VERSION, "compensation_evidence": compensation_evidence(job), "eligible": assessment["eligible"],
+    from applypilot.investigation import freshness as investigation_freshness
+    evidence = {"version": VERSION, "investigation_freshness":investigation_freshness(job), "compensation_evidence": compensation_evidence(job), "eligible": assessment["eligible"],
                 "reasons": assessment["reasons"], "raw_fit_basis_points": assessment["raw_fit_basis_points"],
                 "priority_under_24h": bool(assessment.get("priority_under_24h")),
                 "freshness": lifecycle.freshness(job)["bucket"], "provider": provider["provider"] or "unknown",
@@ -246,14 +263,17 @@ def run(conn, cfg=None, *, limit=TARGET, inspect_forms=False, permission_confirm
     except (ValueError, OSError):
         answer_id, answers = None, None
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
-    selected, distinct = _sample(conn, jobs, opts, limit, cohort)
+    diagnostics={}
+    selected, distinct = _sample(conn, jobs, opts, limit, cohort,cfg=cfg,policy=policy,diagnostics=diagnostics)
     run_id = secrets.token_hex(16)
     policy_hash = sha(canonical({"autonomy": opts, "score_policy": asdict(policy), "candidate": context}))
-    conn.execute("INSERT INTO jobgetter_shadow_runs (id,started_at,ended_at,state,evidence_class,mode,inventory_count,distinct_count,sample_count,policy_sha256,cohort) VALUES (?,?,NULL,'running',?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO jobgetter_shadow_runs (id,started_at,ended_at,state,evidence_class,mode,inventory_count,distinct_count,sample_count,policy_sha256,cohort,selection_json) VALUES (?,?,NULL,'running',?,?,?,?,?,?,?,?)",
                  (run_id, _now(), evidence_class, "inspect" if inspect_forms else "local",
-                  len(jobs), distinct, len(selected), policy_hash, cohort))
+                  len(jobs), distinct, len(selected), policy_hash, cohort, json.dumps(diagnostics) if diagnostics else None))
     conn.commit()
-    state = "complete"
+    state = "complete" if selected else "no_work"
+    if not selected:
+        notify("No cases selected: inspect the selection funnel" if diagnostics else "No stored identities available for this trial")
     deferred_providers = set()
     try:
         for i, sampled in enumerate(selected, 1):
@@ -307,7 +327,8 @@ def run(conn, cfg=None, *, limit=TARGET, inspect_forms=False, permission_confirm
     finally:
         conn.execute("UPDATE jobgetter_shadow_runs SET state=?,ended_at=? WHERE id=?", (state, _now(), run_id))
         conn.commit()
-    return report(conn, run_id)["metrics"] | {"status": state, "run_id": run_id}
+    return report(conn, run_id)["metrics"] | {"status": state, "run_id": run_id,
+            **({"reason":"no_candidates_after_exclusions" if diagnostics else "inventory_empty"} if not selected else {})}
 
 
 def review(conn, case_id, expected_sha, verdict):
@@ -429,4 +450,5 @@ def report(conn, run_id=None, cohort=None):
                "form_blocker_categories": dict(Counter(category for c in cases
                    for category, count in c.get("blocker_categories", {}).items() for _ in range(count))),
                "unattended_enabled": False, "release_authorized": False}
-    return {"run": run_row, "history": history, "metrics": metrics, "cases": cases}
+    selection=json.loads(run_row["selection_json"]) if run_row and run_row.get("selection_json") else None
+    return {"run": run_row, "history": history, "metrics": metrics, "cases": cases,"selection":selection}

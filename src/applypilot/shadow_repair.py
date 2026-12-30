@@ -2,8 +2,8 @@
 import re
 from datetime import UTC, datetime
 
-from applypilot import autonomy, availability, duplicates, lifecycle
-from applypilot.apply import authority, ledger
+from applypilot import autonomy, duplicates, lifecycle
+from applypilot.apply import authority
 from applypilot.materials import posting_hash
 from applypilot.jobgetter_policy import assess, salary_band
 
@@ -21,15 +21,8 @@ def recent(job, *, discovery_fallback=False, now=None):
 
 
 def active(conn, job, suppressed):
-    if job["url"] in suppressed or availability.inactive(conn, job) or job.get("jobgetter_state") in (
-            "reject", "closed", "duplicate", "protected") or job.get("applied_at") or job.get("apply_status") not in (None, "failed"):
-        return False
-    if ledger.find_conflict(conn, job):
-        return False
-    from applypilot.operations_budget import day
-    return not conn.execute(
-        "SELECT 1 FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=? AND (decision='dismiss' OR (decision='defer' AND until_day>?))",
-        (job["url"], posting_hash(job), day())).fetchone()
+    from applypilot.investigation import active_reason
+    return active_reason(conn, job, suppressed) is None
 
 
 def salary_candidate(job):
@@ -78,49 +71,85 @@ def compensation_evidence(job):
     return "no_explicit_pay_evidence_found"
 
 
-def candidates(conn, cfg, policy, opts, context, *, stage, limit):
-    from applypilot.discovery.quality import terms, signals
+def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=None):
+    """Select runnable investigation work, not application-ready postings."""
+    from applypilot import investigation as inv
+    from applypilot.operations_enrichment import route_reason
+    from applypilot.scoring import retry
+    if stage not in ("enrichment","scoring"):
+        raise ValueError("Unknown repair stage")
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
-    suppressed = duplicates.automatic_groups(conn, jobs)
-    wanted = terms(cfg)
+    groups, suppressed, links = inv.identity_groups(conn, jobs)
+    funnel = inv.Funnel(jobs, distinct=len(set(groups.values())))
     ranked = []
+    # Evaluate retry timing before applying the cap, including stale digest
+    # handling from the normal scoring retry implementation.
+    due = {j["url"] for j in retry.due(conn, jobs)} if stage=="scoring" else set()
     for job in jobs:
-        if not recent(job, discovery_fallback=True) or not active(conn, job, suppressed):
+        reason = inv.active_reason(conn,job,suppressed,links)
+        if reason:
+            funnel.excluded[reason]+=1
             continue
-        # Don't invalidate prepared docs or any candidate decision by repairing evidence.
-        if job.get("tailored_resume_path") or job.get("cover_letter_path") or conn.execute(
-                "SELECT 1 FROM jobgetter_review_decisions WHERE job_url=?", (job["url"],)).fetchone():
-            continue
-        if conn.execute("SELECT 1 FROM jobgetter_materials WHERE job_url=?", (job["url"],)).fetchone():
-            continue
-        if assess(job, policy)["state"] == "reject":
-            continue
-        fit = job.get("fit_basis_points")
-        old = job.get("fit_score")
-        sig = signals(job, wanted, policy)
-        high = (fit or 0) >= 900 or (old or 0) >= 9
-        if not high and (old is not None or not (sig["title_hits"] or sig["description_hits"])):
-            continue
-        result = autonomy.safe_evaluate(conn, job, opts, policy, context)
-        # Do not spend model requests on known disqualifiers; incomplete jobs
-        # may acquire missing geography/pay from a permitted official feed.
-        if stage == "enrichment":
-            if job.get("full_description") and not salary_candidate(job):
-                continue
-            if not job.get("full_description") and old is not None:
-                continue  # Existing enrichment intentionally won't replace a scored record.
-        elif stage == "scoring":
-            if not job.get("full_description") or not (STALE in result["reasons"]):
-                continue
-            if set(result["reasons"]) - {STALE, "Reassessment requested; wait for replacement"}:
-                continue
-            if job["url"] in suppressed:
-                continue
+        funnel.active+=1
+        plausible, high, priority = inv.relevant(job,cfg,policy,funnel.now)
+        if plausible:
+            funnel.relevant+=1
+        if (job.get("tailored_resume_path") or job.get("cover_letter_path")
+                or conn.execute("SELECT 1 FROM jobgetter_materials WHERE job_url=?", (job["url"],)).fetchone()):
+            reason="prepared_materials"
+        elif conn.execute("SELECT 1 FROM jobgetter_review_decisions WHERE job_url=?", (job["url"],)).fetchone():
+            reason="existing_review_decision"
+        elif assess(job,policy)["state"]=="reject":
+            reason="deterministic_policy_reject"
+        elif not plausible:
+            reason="no_promising_fit_or_role_hint"
         else:
-            raise ValueError("Unknown repair stage")
-        rank = (not result.get("priority_under_24h"), not high, -(fit or (old or 0)*100), -sig["priority"], job["url"])
-        ranked.append((rank, job))
-    return [job for _, job in sorted(ranked, key=lambda item:item[0])[:limit]]
+            pay=autonomy.compensation(job)
+            if pay and pay[1] < opts[{"salary":"minimum_remote_annual_salary","contract":"minimum_remote_contract_hourly","1099":"minimum_remote_1099_hourly"}[pay[0]]]:
+                reason="known_compensation_below_floor"
+            elif stage=="enrichment":
+                if job.get("full_description"):
+                    if not salary_candidate(job):
+                        reason="no_supported_pay_repair"
+                elif job.get("fit_score") is not None or job.get("apply_status") is not None:
+                    reason="description_repair_requires_unscored_unprotected_record"
+                else:
+                    reason=route_reason(conn,job,cfg,funnel.now.timestamp())
+            elif not job.get("full_description"):
+                reason="description_required_for_scoring"
+            elif len(job["full_description"])>10000:
+                reason="description_exceeds_scoring_context"
+            elif autonomy.valid_provenance(job,policy,context) is not None:
+                reason="assessment_already_current"
+            elif job["url"] not in due:
+                reason="scoring_retry_deferred"
+            # Unknown compensation/remote scope/legal/qualification facts
+            # are deliberate application holds, NOT prerequisites for scoring.
+        if reason:
+            funnel.excluded[reason]+=1
+            continue
+        freshness=inv.freshness(job,funnel.now)
+        ranked.append((inv.rank(job,high,priority,opts,funnel.now),job,freshness))
+    selected=[]
+    seen=set()
+    # Do not fill a recent investigation batch with older postings. If
+    # nothing recent is runnable, explicitly use a bounded active relevant fallback.
+    recent_runnable=any(fresh in inv.RECENT for _,_,fresh in ranked)
+    for _,job,fresh in sorted(ranked,key=lambda item:item[0]):
+        group=groups[job["url"]]
+        if recent_runnable and fresh not in inv.RECENT:
+            funnel.excluded["older_active_fallback_not_needed"]+=1
+        elif group in seen:
+            funnel.excluded["same_exact_identity"]+=1
+        elif len(selected)>=limit:
+            funnel.excluded["bounded_stage_limit"]+=1
+        else:
+            selected.append(job)
+            seen.add(group)
+    if diagnostics is not None:
+        diagnostics.update(funnel.finish(selected))
+        diagnostics["older_active_fallback_used"]=bool(selected and not recent_runnable)
+    return selected
 
 
 def repair_salary(conn, job, candidate):
@@ -172,7 +201,7 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
     from applypilot.jobgetter_policy import load_policy
     from applypilot.apply import workflow
     from applypilot.operations_enrichment import enrich
-    from applypilot.scoring import retry, scorer
+    from applypilot.scoring import scorer
     from applypilot.config import RESUME_PATH
     if type(limit) is not int or not 1 <= limit <= MAX_REPAIR:
         raise ValueError("Repair limit must be 1–25")
@@ -185,8 +214,9 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
         initialize(conn)
         return autonomy.current_context(conn)
     def enrichment(n):
-        selected = candidates(conn, cfg, policy, opts, prepare(), stage="enrichment", limit=n)
-        stats = {"attempted":0, "enriched":0, "salary_repaired":0, "errors":0, "selected":len(selected), "manual_only":0, "retry_deferred":0}
+        diagnostics={}
+        selected = candidates(conn, cfg, policy, opts, prepare(), stage="enrichment", limit=n, diagnostics=diagnostics)
+        stats = {"attempted":0, "enriched":0, "salary_repaired":0, "errors":0, "selected":len(selected), "manual_only":0, "retry_deferred":0, "provider_disabled":0, "provider_paused":0, "selection":diagnostics}
         for job in selected:
             if stop_requested():
                 break
@@ -196,7 +226,7 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
                 stats["salary_repaired"] += int(repair_salary(conn, job, candidate))
             elif not job.get("full_description"):
                 r = enrich(conn, 1, stop_requested=stop_requested, progress=progress, job_urls={job["url"]}, cfg=cfg)
-                for key in ("attempted","enriched","errors","manual_only","retry_deferred"):
+                for key in ("attempted","enriched","errors","manual_only","retry_deferred","provider_disabled","provider_paused"):
                     stats[key] += r[key]
                 if r["enriched"]:
                     # Newly fetched full text can supply a labelled rate.
@@ -204,19 +234,44 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
                     if rate := salary_candidate(current):
                         stats["salary_repaired"] += int(repair_salary(conn,current,rate))
             progress()
+        if not stats["attempted"]:
+            stats["no_work_reason"]=("stopped_before_work" if stop_requested() else
+                diagnostics["no_work_reason"] or "selected_items_no_longer_runnable")
         return stats
     def scoring(n):
         context = prepare()
-        if not RESUME_PATH.is_file():
-            return {"actual":0,"errors":0,"resume_required":True}
-        selected = candidates(conn,cfg,policy,opts,context,stage="scoring",limit=n)
-        selected = retry.due(conn,selected)
+        diagnostics={}
+        selected = candidates(conn,cfg,policy,opts,context,stage="scoring",limit=n,diagnostics=diagnostics)
         conn.commit()
+        if not RESUME_PATH.is_file():
+            return {"actual":0,"errors":0,"resume_required":True,"selection":diagnostics,"no_work_reason":"resume_required"}
         if not selected:
-            return {"actual":0,"errors":0,"scored":0}
+            return {"actual":0,"errors":0,"scored":0,"selection":diagnostics,"no_work_reason":diagnostics["no_work_reason"]}
         r = scorer._run_batched(conn, RESUME_PATH.read_text(encoding="utf-8"), selected, stop_requested, progress)
-        return {**r, "actual":r["scored"]+r["errors"]}
+        actual=r["scored"]+r["errors"]
+        return {**r, "actual":actual,"selection":diagnostics,
+                **({"no_work_reason":"stopped_before_work" if stop_requested() else "scorer_returned_no_work"} if not actual else {})}
     report,_ = operations.run(conn=conn,cfg=cfg,stages={"enrichment_jobs":enrichment,"scoring_jobs":scoring},
         stage_order=("enrichment_jobs","scoring_jobs"),stage_caps={"enrichment_jobs":limit,"scoring_jobs":limit},
-        notify=notify,stop_requested=stop_requested,progress=progress)
-    return {"status":report["state"],"stages":report["stages"],"submission_authorized":False}
+        notify=notify,stop_requested=stop_requested,progress=progress,operation_kind="shadow_repair")
+    stages=report["stages"]
+    for detail in stages.values():
+        if detail["state"]=="disabled":
+            detail["no_work_reason"]="stage_disabled_in_settings"
+    status=report["state"]
+    if status=="complete" and not any(d.get("actual") for d in stages.values()):
+        status="no_work"
+    return {"status":status,"stages":stages,"submission_authorized":False}
+
+
+def latest_report(conn):
+    """Durable result from the normal operation ledger; no rerun or new calls."""
+    import json
+    row=conn.execute("""SELECT report FROM jobgetter_operation_runs
+        WHERE report IS NOT NULL AND json_valid(report)
+        AND json_extract(report,'$.operation_kind')='shadow_repair'
+        ORDER BY started DESC LIMIT 1""").fetchone()
+    if not row:
+        return None
+    r=json.loads(row[0])
+    return {"status":r["state"],"stages":r["stages"],"run_id":r["run_id"],"submission_authorized":False}
