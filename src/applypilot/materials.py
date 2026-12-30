@@ -211,8 +211,12 @@ def eligible_jobs(conn, min_score=8, manual_approval=None):
     rows = [dict(row) for row in conn.execute("""SELECT * FROM jobs ORDER BY
         CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0 ELSE 1 END,
         fit_score DESC, discovered_at, url""")]
+    from applypilot.duplicates import automatic_groups
+    suppressed = automatic_groups(conn, rows)
     seen = set()
     for job in rows:
+        if job["url"] in suppressed:
+            continue
         if inactive(conn,job):
             continue
         keys = identity_keys(job)

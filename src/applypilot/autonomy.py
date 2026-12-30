@@ -265,9 +265,13 @@ def evaluate(conn, job, opts, score_policy, context):
     if re.search(r"\b(?:security clearance|citizenship|citizen(?:s)? only|visa sponsorship|work authorization|licen[sc]ure|background check)\b", str(job.get("full_description") or ""), re.IGNORECASE):
         reasons.append("Mandatory/legal attestation requires review")
     if not reasons:
-        from applypilot.duplicates import search
-        if any(x["similarity"] >= 55 and "Different requisition IDs on same employer ATS" not in x["warnings"]
-               and not x.get("canonical_url") for x in search(conn, job["url"], limit=100)):
+        from applypilot.duplicates import search, automatic_groups
+        matches = search(conn, job["url"], limit=100)
+        auto = automatic_groups(conn) if any(x.get("automatic_duplicate") for x in matches) else {}
+        if job["url"] in auto:
+            reasons.append("Exact company, role and pay duplicate suppressed")
+        elif any(x["similarity"] >= 55 and "Different requisition IDs on same employer ATS" not in x["warnings"]
+                 and not x.get("canonical_url") and auto.get(x["url"]) != job["url"] for x in matches):
             reasons.append("Potential duplicate requires review")
     fresh = False
     try:

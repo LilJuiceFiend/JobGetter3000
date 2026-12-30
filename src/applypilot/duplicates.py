@@ -115,3 +115,44 @@ def search(conn,url,term=None,limit=25):
                        "can_link":not target and job.get("jobgetter_state")!="duplicate" and source["url"] not in mapping and source["url"] not in mapping.values()})
     result.sort(key=lambda j:(-j["similarity"],0 if "Already applied" in j["statuses"] else 1,j["url"]))
     return result[:max(1,min(100,int(limit)))]
+
+
+def automatic_groups(conn, jobs=None):
+    """Non-destructive exact metadata suppression. Never bridge contradictory
+    requisitions via an unidentified mirror. Preserve historic applied/rejected
+    records; otherwise favor a usable active listing.
+    """
+    from collections import defaultdict
+    from applypilot.lifecycle import parse
+    from applypilot.duplicate_matcher import signature, conflicts, history, status
+    jobs = jobs if jobs is not None else [dict(r) for r in conn.execute("SELECT * FROM jobs")]
+    buckets=defaultdict(list)
+    for job in jobs:
+        key=signature(job)
+        if key:
+            buckets[key].append(job)
+    h=history(conn)
+    manual=links(conn)
+    result={}
+    def rank(job):
+        labels=status(job,h)
+        protected=("Already applied" in labels or any(x.startswith("Application held:") for x in labels))
+        rejected="Previously rejected by you" in labels
+        unavailable=bool(job.get("archived_at") or job.get("jobgetter_state") in ("closed","reject","duplicate") or "Posting closed" in labels)
+        posted=parse(job.get("posted_at"))
+        fresh=bool(posted and "T" in str(job.get("posted_at")) and
+                   0 <= (datetime.now(timezone.utc)-posted).total_seconds() < 86400)
+        return (not protected,not rejected,unavailable,job["url"] in manual,
+                not bool(job.get("full_description")),not fresh,-(job.get("fit_score") or 0),
+                job.get("discovered_at") or "",job["url"])
+    for group in buckets.values():
+        if len(group)<2:
+            continue
+        # Entire ambiguous bucket stays visible rather than collapsing distinct IDs.
+        if any(conflicts(a,b) for i,a in enumerate(group) for b in group[i+1:]):
+            continue
+        canonical=min(group,key=rank)
+        for job in group:
+            if job["url"]!=canonical["url"] and job["url"] not in manual:
+                result[job["url"]]=canonical["url"]
+    return result
