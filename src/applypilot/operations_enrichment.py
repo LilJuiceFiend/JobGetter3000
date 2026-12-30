@@ -13,6 +13,30 @@ from applypilot.operations_budget import stamp
 from applypilot.materials import posting_hash
 
 
+def route_reason(conn, job, cfg, now=None):
+    """Read-only direct-retrieval preflight; checked again at execution."""
+    now=time.time() if now is None else now
+    route=route_for(job.get("application_url") or job["url"])
+    original=route_for(job["url"])
+    if not route or (original and original.key!=route.key):
+        return "unsupported_or_conflicting_direct_route"
+    opts=cfg.get("jobgetter",{})
+    if opts.get("direct_feeds",True) is False or route.provider in set(opts.get("disabled_ats") or []):
+        return "provider_disabled"
+    def exists(table):
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+    if exists("discovery_provider_pause"):
+        pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider=?",(route.provider,)).fetchone()
+        if pause and pause[0]>now:
+            return "provider_paused"
+    if exists("jobgetter_enrichment_retry"):
+        retry=conn.execute("SELECT next_due FROM jobgetter_enrichment_retry WHERE job_url=? AND posting_sha256=?",
+                           (job["url"],posting_hash(job))).fetchone()
+        if retry and retry[0]>now:
+            return "enrichment_retry_deferred"
+    return None
+
+
 def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,progress=lambda:None, *, job_urls=None, cfg=None):
     from applypilot.discovery.registry import initialize
     initialize(conn)
@@ -25,7 +49,7 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
         job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, failures INTEGER NOT NULL,
         next_due REAL NOT NULL, reason TEXT NOT NULL)''')
     conn.commit()
-    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0,"retry_deferred":0}
+    stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0,"retry_deferred":0,"provider_disabled":0,"provider_paused":0}
     from applypilot.discovery.board_adapters import available_boards
     from applypilot.discovery import dice_details
     if job_urls is None and "dice" in available_boards(cfg) and limit>0 and not stop_requested():
@@ -38,6 +62,8 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     rows=conn.execute("""SELECT * FROM jobs WHERE COALESCE(full_description,'')=''
         AND fit_score IS NULL AND applied_at IS NULL AND apply_status IS NULL AND tailored_resume_path IS NULL
         AND """+ACTIVE_SQL+""" ORDER BY discovered_at DESC,url""").fetchall()
+    if job_urls is not None:
+        rows=[row for row in rows if row["url"] in job_urls]
     blocked=set(opts.get("disabled_ats") or [])
     if opts.get("direct_feeds",True) is False:
         blocked.update(("greenhouse","lever","lever_eu"))
@@ -60,7 +86,11 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
             if stats["attempted"]>=limit:
                 break
             pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider=?",(route.provider,)).fetchone()
-            if route.provider in blocked or (pause and pause[0]>time.time()):
+            if pause and pause[0]>time.time():
+                stats["provider_paused"]+=1
+                continue
+            if route.provider in blocked:
+                stats["provider_disabled"]+=1
                 continue
             digest=posting_hash(job)
             retry=conn.execute("SELECT failures,next_due FROM jobgetter_enrichment_retry WHERE job_url=? AND posting_sha256=?",(job["url"],digest)).fetchone()

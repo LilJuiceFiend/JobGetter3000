@@ -213,13 +213,8 @@ def geography(job):
     return None
 
 
-def evaluate(conn, job, opts, score_policy, context):
-    """Read-only advisory decision; never grant a browser or submission permission."""
-    from applypilot import availability
-    from applypilot.apply import ledger
-    from applypilot.jobgetter_policy import assess
-    from applypilot.operations_budget import day
-    reasons = []
+def valid_provenance(job, score_policy, context):
+    """Validate existing assessment independently of application gates."""
     raw = job.get("fit_basis_points")
     try:
         p = json.loads(job.get("fit_provenance") or "null")
@@ -238,6 +233,19 @@ def evaluate(conn, job, opts, score_policy, context):
             valid = round(exact * 100) == raw and p["score"] == (min(rounded, 3) if p["state"] == "reject" else rounded) and bool(p["model"] and p["input_sha256"])
         except (ValueError, TypeError, KeyError):
             valid = False
+    return p if valid else None
+
+
+def evaluate(conn, job, opts, score_policy, context):
+    """Read-only advisory decision; never grant a browser or submission permission."""
+    from applypilot import availability
+    from applypilot.apply import ledger
+    from applypilot.jobgetter_policy import assess
+    from applypilot.operations_budget import day
+    reasons = []
+    raw = job.get("fit_basis_points")
+    p = valid_provenance(job, score_policy, context)
+    valid = p is not None
     if not valid:
         reasons.append("Precise fit provenance missing or stale; reassess this posting")
     else:

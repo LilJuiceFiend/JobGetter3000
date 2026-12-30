@@ -89,7 +89,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
             "application_execution":"never performed by daily runner"}
 
 
-def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False,stage_order=None,stage_caps=None):
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False,stage_order=None,stage_caps=None,operation_kind=None):
     from applypilot.jobgetter_router import enabled
     if not enabled():
         raise ValueError("Set JOBGETTER_ROUTING=1")
@@ -141,7 +141,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                 amount=min(configured,1 if kind=="discovery_runs" else (stage_caps or {}).get(kind,configured))
                 count=budget.start_stage(conn,ident,date,kind,None,amount)
                 if count==0:
-                    results[kind]={"state":"disabled","actual":0}
+                    results[kind]={"state":"disabled","actual":0,"no_work_reason":"stage_disabled_in_settings"}
                     notify(kind+": stage disabled in settings")
                     continue
                 notify(kind+": starting (allowance "+str(count)+")")
@@ -151,7 +151,7 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                     if type(actual) is not int or not 0<=actual<=count:
                         raise ValueError("Stage exceeded work reservation or reported invalid counts")
                     errors=detail.get("errors",0)
-                    status="partial" if errors else "complete"
+                    status="partial" if errors else "no_work" if not actual and detail.get("no_work_reason") else "complete"
                     budget.finish_stage(conn,ident,date,kind,actual,status,detail)
                     results[kind]={**detail,"state":status,"actual":actual}
                     if errors:
@@ -168,7 +168,11 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                 progress()
             if stop_requested():
                 state="stopped"
+            if state=="complete" and results and all(r["state"] in ("no_work","disabled") for r in results.values()) and (any(r["state"]=="no_work" for r in results.values()) or operation_kind=="shadow_repair"):
+                state="no_work"
             report=build_report(conn,ident,date,state,results,cfg,opts,material_root,answer_root)
+            if operation_kind:
+                report["operation_kind"]=operation_kind
             path=review.write_reports(directory/"reports",report)
             budget.finish_run(conn,ident,state,report)
             return report,path
