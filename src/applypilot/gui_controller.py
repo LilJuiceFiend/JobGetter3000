@@ -69,9 +69,10 @@ class Controller:
                 ORDER BY started DESC LIMIT 30""")]
             from applypilot.shadow import report as shadow_report
             shadow=shadow_report(conn)
+            shadow_cohorts={name:shadow_report(conn,cohort=name) for name in ("representative","promising")}
             with self.lock:
                 self.cached={"report":report,"history":history,"legacy":legacy,"decisions":decisions,"runs":runs,
-                             "settings":budget.settings(cfg),"shadow":shadow}
+                             "settings":budget.settings(cfg),"shadow":shadow,"shadow_cohorts":shadow_cohorts}
 
     def safe_checkpoint(self):
         try:

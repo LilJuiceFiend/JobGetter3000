@@ -43,18 +43,28 @@ PAY = re.compile(rf"{AMOUNT}(?:\s*(?:-|–|—|to)\s*{AMOUNT})?\s*"
                  r"(?:(?:/|per\s+)(hour|hr|hourly|year|yr|yearly|annual)|"
                  r"(hourly|annually|annual|a year))", re.IGNORECASE)
 CONTRACT = re.compile(r"\b(?:contract(?:or)?|1099|w[ -]?2 contract)\b", re.IGNORECASE)
+# Explicit US-wide wording only. A bare "remote" is not a country claim.
+US_SCOPE = r"(?:United States(?: of America)?|U\.?S\.?A?\.?|USA)"
+REMOTE_SCOPE = r"(?:100%\s+)?(?:remote|fully remote|work from home)"
+REMOTE_US = rf"{REMOTE_SCOPE}\s*(?:[-–—,:|(/]\s*|(?:in|within)\s+(?:the\s+)?|anywhere\s+(?:in|within)\s+(?:the\s+)?)?{US_SCOPE}(?!\w)"
+US_REMOTE = rf"{US_SCOPE}\s*(?:[-–—,:|(/]\s*|[- ]based\s+)?{REMOTE_SCOPE}\b"
 NATIONWIDE = re.compile(
-    r"\b(?:remote\s*(?:[-–,:(]\s*)?(?:US|USA|U\.S\.|United States)\b|"
-    r"(?:US|USA|United States)\s*[-–,:]?\s*remote\b|"
-    r"anywhere\s+in\s+the\s+(?:US|United States)|"
-    r"all 50 states)\b", re.IGNORECASE)
+    rf"(?<!\w)(?:{REMOTE_US}|{US_REMOTE}|"
+    rf"anywhere (?:in|within) (?:the )?{US_SCOPE}(?!\w)|"
+    r"all 50 states|nationwide (?:US|U\.S\.) remote)(?!\w)", re.IGNORECASE)
+NATIONWIDE_LOCATION = re.compile(
+    rf"(?:{REMOTE_US}(?:\s+only)?\s*\)?|{US_REMOTE}\s*\)?|"
+    rf"{REMOTE_SCOPE}|anywhere (?:in|within) (?:the )?{US_SCOPE}|"
+    r"all 50 states)", re.IGNORECASE)
 ONSITE = re.compile(r"\b(?:hybrid|on[ -]?site|in[ -]office|office attendance|commut(?:e|ing)|relocat(?:e|ion))\b", re.IGNORECASE)
 RESTRICTION = re.compile(
     r"\b(?:must (?:live|reside|be located|be based|work) (?:in|within)|"
     r"(?:only|eligible|approved|select|certain|following) states|"
     r"(?:states? (?:only|excluded)|not (?:available|eligible|hiring) in|"
     r"except(?:ing)?|exclud(?:e|es|ed|ing)|residency|location restrictions)|"
-    r"within \d+ miles|state restrictions)\b", re.IGNORECASE)
+    r"within \d+ miles|state restrictions|restricted to|reside in|residents of|only in|"
+    r"candidates (?:located|based|residing) in|(?:remote|work) (?:only )?from (?:the following|select|certain)|"
+    r"not (?:accepting|considering) (?:applications|candidates) from)\b", re.IGNORECASE)
 
 
 def settings(cfg=None):
@@ -186,14 +196,11 @@ def geography(job):
         if re.search(r"\bchicago\b", loc, re.IGNORECASE):
             return "Yellow zone: excellent transit without driving and approved compensation required"
         return "On-site/hybrid: geographic boundaries, transit and compensation require review"
-    if not NATIONWIDE.search(loc + " " + desc) or RESTRICTION.search(loc + " " + desc) or re.search(r"\b(?:only|restricted to|based in|available in|eligible in|hiring in)\b", loc, re.IGNORECASE):
+    if not re.search(r"\b(?:remote|work from home)\b",loc+" "+desc,re.I) or not NATIONWIDE.search(loc + " " + desc) or RESTRICTION.search(loc + " " + desc) or (re.search(r"\b(?:only|restricted to|based in|available in|eligible in|hiring in)\b", loc, re.IGNORECASE) and not NATIONWIDE_LOCATION.fullmatch(loc.strip())):
         return "US remote eligibility at candidate residence is not established"
     # If location itself advertises remote, extra geographic qualifiers cannot
     # be silently ignored (e.g. "Remote US - California only").
-    if re.search(r"\bremote\b", loc, re.IGNORECASE) and not re.fullmatch(
-        r"(?:100%\s+)?remote(?:\s*[-–,:(]?\s*(?:US|USA|United States|U\.S\.)\s*\)?)?|(?:US|USA|United States)\s*[-–,:]?\s*remote",
-        loc.strip(), re.IGNORECASE
-    ):
+    if re.search(r"\b(?:remote|work from home)\b", loc, re.IGNORECASE) and not NATIONWIDE_LOCATION.fullmatch(loc.strip()):
         return "Remote location has additional qualifiers; confirm residence eligibility"
     # Mixed remote scope, alternate territories or explicit regional metadata need review.
     if re.search(r"\b(?:Canada|Europe|EMEA|APAC|UK|India|international only)\b", loc, re.IGNORECASE):

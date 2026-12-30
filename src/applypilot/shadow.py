@@ -16,8 +16,13 @@ from applypilot.apply.safe_routes import application_keys, approved_route, curre
 from applypilot.materials import latest_valid, root_path
 from applypilot.materials_claims import canonical, sha
 
-VERSION = 1
+VERSION = 2
 TARGET = 100
+COHORTS = {"representative", "promising"}
+BULK_REASONS = {"Raw fit below autonomy threshold", "Disclosed lower compensation bound below autonomy minimum",
+                "Posting archived, closed, filtered or application protected", "Existing application or duplicate identity",
+                "Complete description must be reviewed within scoring context",
+                "Precise fit provenance missing or stale; reassess this posting"}
 VERDICTS = {"agree", "hard_gate_violation", "missed_eligible", "plan_problem", "unresolved"}
 
 
@@ -35,6 +40,11 @@ def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_shadow_feedback (
         id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, verdict TEXT NOT NULL,
         at TEXT NOT NULL, evidence_sha256 TEXT NOT NULL)""")
+    for table, name, declaration in (
+            ("jobgetter_shadow_runs", "cohort", "TEXT NOT NULL DEFAULT 'representative'"),
+            ("jobgetter_shadow_feedback", "method", "TEXT NOT NULL DEFAULT 'individual'")):
+        if name not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
     conn.commit()
 
 
@@ -42,7 +52,7 @@ def _now():
     return datetime.now(UTC).isoformat()
 
 
-def _sample(conn, jobs, opts, limit):
+def _sample(conn, jobs, opts, limit, cohort="representative"):
     """One representative per connected exact identity group; balance provider
     and likely eligibility strata, favor verified publication freshness within
     each. This is a purposive sample, not a random population estimate.
@@ -85,6 +95,13 @@ def _sample(conn, jobs, opts, limit):
         key = root(i)
         if key not in groups or rank(job) < rank(groups[key]):
             groups[key] = job
+    if cohort == "promising":
+        from applypilot.shadow_repair import active, recent
+        selected = [job for job in groups.values()
+                    if recent(job) and active(conn, job, automatic)
+                    and ((job.get("fit_basis_points") or 0) >= (opts or autonomy.DEFAULTS)["minimum_raw_fit_basis_points"]
+                         or (job.get("fit_basis_points") is None and (job.get("fit_score") or 0) >= 9))]
+        return sorted(selected, key=rank)[:limit], len(groups)
     strata = defaultdict(deque)
     for job in sorted(groups.values(), key=rank):
         provider = describe(job)["provider"] or "unknown"
@@ -163,7 +180,8 @@ def _evidence(conn, job, opts, policy, context, answer_id, answers, material_roo
     provider = describe(job, answers["approved_routes"] if answers else ())
     conflict = bool(ledger.find_conflict(conn, job))
     # Independently fence protected identity even if the advisory evaluator regresses.
-    evidence = {"version": VERSION, "eligible": assessment["eligible"],
+    from applypilot.shadow_repair import compensation_evidence
+    evidence = {"version": VERSION, "compensation_evidence": compensation_evidence(job), "eligible": assessment["eligible"],
                 "reasons": assessment["reasons"], "raw_fit_basis_points": assessment["raw_fit_basis_points"],
                 "priority_under_24h": bool(assessment.get("priority_under_24h")),
                 "freshness": lifecycle.freshness(job)["bucket"], "provider": provider["provider"] or "unknown",
@@ -201,8 +219,10 @@ def _evidence(conn, job, opts, policy, context, answer_id, answers, material_roo
 
 def run(conn, cfg=None, *, limit=TARGET, inspect_forms=False, permission_confirmed=False,
         material_root=None, answer_root=None, stop_requested=lambda:False, notify=lambda _:None,
-        evidence_class="local_inventory"):
+        evidence_class="local_inventory", cohort="representative"):
     """Opt-in batch; only shadow tables are written after normal schema setup."""
+    if not isinstance(cohort,str) or cohort not in COHORTS:
+        raise ValueError("Invalid shadow cohort")
     if type(limit) is not int or not 1 <= limit <= TARGET:
         raise ValueError("Shadow sample size must be 1–100")
     if type(inspect_forms) is not bool or (inspect_forms and permission_confirmed is not True):
@@ -226,12 +246,12 @@ def run(conn, cfg=None, *, limit=TARGET, inspect_forms=False, permission_confirm
     except (ValueError, OSError):
         answer_id, answers = None, None
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
-    selected, distinct = _sample(conn, jobs, opts, limit)
+    selected, distinct = _sample(conn, jobs, opts, limit, cohort)
     run_id = secrets.token_hex(16)
     policy_hash = sha(canonical({"autonomy": opts, "score_policy": asdict(policy), "candidate": context}))
-    conn.execute("INSERT INTO jobgetter_shadow_runs VALUES (?,?,NULL,'running',?,?,?,?,?,?)",
+    conn.execute("INSERT INTO jobgetter_shadow_runs (id,started_at,ended_at,state,evidence_class,mode,inventory_count,distinct_count,sample_count,policy_sha256,cohort) VALUES (?,?,NULL,'running',?,?,?,?,?,?,?)",
                  (run_id, _now(), evidence_class, "inspect" if inspect_forms else "local",
-                  len(jobs), distinct, len(selected), policy_hash))
+                  len(jobs), distinct, len(selected), policy_hash, cohort))
     conn.commit()
     state = "complete"
     deferred_providers = set()
@@ -311,23 +331,62 @@ def review(conn, case_id, expected_sha, verdict):
     return {"status": "shadow_feedback_saved"}
 
 
-def report(conn, run_id=None):
+def review_bulk(conn, run_id, reason, items, confirmed, cfg=None):
+    """Append explicit grouped held-case attestations atomically, never count
+    them as independent qualification reviews or overwrite existing verdicts."""
+    if confirmed is not True or not isinstance(reason,str) or reason not in BULK_REASONS or not isinstance(items,list) or not 1 <= len(items) <= TARGET:
+        raise ValueError("Select and confirm a deterministic hold group")
+    if any(not isinstance(x,dict) or set(x)!={"case_id","evidence_sha256"} or not all(isinstance(v,str) for v in x.values()) for x in items):
+        raise ValueError("Invalid bulk evidence selection")
+    if len({x["case_id"] for x in items}) != len(items):
+        raise ValueError("Duplicate case selection")
+    from applypilot.config import load_search_config
+    from applypilot.jobgetter_policy import load_policy
+    cfg = load_search_config() if cfg is None else cfg
+    opts, policy, context = autonomy.settings(cfg), load_policy(), autonomy.current_context(conn)
+    initialize(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for item in items:
+            row = conn.execute("SELECT * FROM jobgetter_shadow_cases WHERE id=? AND run_id=?", (item["case_id"],run_id)).fetchone()
+            if not row or row["evidence_sha256"] != item["evidence_sha256"]:
+                raise ValueError("Shadow evidence changed or missing")
+            evidence = json.loads(row["evidence_json"])
+            if evidence["eligible"] or evidence["state"]!="screening_held" or reason not in evidence["reasons"]:
+                raise ValueError("Case is not in the selected deterministic hold group")
+            if conn.execute("SELECT 1 FROM jobgetter_shadow_feedback WHERE case_id=?", (row["id"],)).fetchone():
+                raise ValueError("Case already reviewed; refresh selection")
+            job = conn.execute("SELECT * FROM jobs WHERE url=?", (row["job_url"],)).fetchone()
+            if not job or authority.job_hash(dict(job)) != row["job_sha256"] or reason not in autonomy.safe_evaluate(conn,dict(job),opts,policy,context)["reasons"]:
+                raise ValueError("Posting, assessment or hold changed; rerun")
+            conn.execute("INSERT INTO jobgetter_shadow_feedback(case_id,verdict,at,evidence_sha256,method) VALUES (?,'agree',?,?,'bulk')",
+                         (row["id"],_now(),row["evidence_sha256"]))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {"status":"shadow_bulk_feedback_saved","count":len(items)}
+
+
+def report(conn, run_id=None, cohort=None):
     """Historical evidence, not a release decision or a current authorization."""
     initialize(conn)
     history = [dict(r) for r in conn.execute("SELECT * FROM jobgetter_shadow_runs ORDER BY started_at DESC LIMIT 20")]
     run_row = (conn.execute("SELECT * FROM jobgetter_shadow_runs WHERE id=?", (run_id,)).fetchone()
-               if run_id else (history[0] if history else None))
+               if run_id else (conn.execute("SELECT * FROM jobgetter_shadow_runs WHERE cohort=? ORDER BY started_at DESC LIMIT 1",(cohort,)).fetchone() if cohort else (history[0] if history else None)))
     cases = []
     if run_row:
         run_row = dict(run_row)
         for row in conn.execute("""SELECT c.*, j.title,
                 (SELECT verdict FROM jobgetter_shadow_feedback f WHERE f.case_id=c.id
-                 AND f.evidence_sha256=c.evidence_sha256 ORDER BY f.id DESC LIMIT 1) AS verdict
+                 AND f.evidence_sha256=c.evidence_sha256 ORDER BY f.id DESC LIMIT 1) AS verdict,
+                (SELECT method FROM jobgetter_shadow_feedback f WHERE f.case_id=c.id
+                 AND f.evidence_sha256=c.evidence_sha256 ORDER BY f.id DESC LIMIT 1) AS review_method
                 FROM jobgetter_shadow_cases c LEFT JOIN jobs j ON j.url=c.job_url
                 WHERE c.run_id=? ORDER BY ordinal""", (run_row["id"],)):
             e = json.loads(row["evidence_json"])
             cases.append({"id": row["id"], "url": row["job_url"], "title": row["title"],
-                          "evidence_sha256": row["evidence_sha256"], "verdict": row["verdict"], **e})
+                          "evidence_sha256": row["evidence_sha256"], "verdict": row["verdict"], "review_method":row["review_method"], **e})
     statuses = Counter(c["state"] for c in cases)
     verdicts = Counter(c["verdict"] or "unreviewed" for c in cases)
     by_provider = defaultdict(Counter)
@@ -338,11 +397,20 @@ def report(conn, run_id=None):
             by_provider[c["provider"]]["screen_eligible"] += 1
     reviewed = sum(v for k, v in verdicts.items() if k not in ("unresolved", "unreviewed"))
     real = bool(run_row and run_row["evidence_class"] == "local_inventory")
+    bulk = sum(c["review_method"]=="bulk" for c in cases)
+    independent = reviewed - bulk
+    representative = bool(run_row and run_row["cohort"]=="representative")
     reviewed_eligible = sum(c["eligible"] and c["verdict"] in ("agree","hard_gate_violation") for c in cases)
+    reviewed_held = sum(not c["eligible"] and c["review_method"]=="individual" and c["verdict"] in ("agree","missed_eligible") for c in cases)
     metrics = {"target": TARGET, "recorded": len(cases), "reviewed": reviewed,
-               "qualification_reviewed": reviewed if real else 0,
-               "reviewed_target_met": bool(real and run_row["state"] == "complete" and reviewed >= TARGET),
+               "qualification_reviewed": independent if real and representative else 0,
+               "bulk_reviewed":bulk, "independent_reviewed":independent,
+               "compensation_evidence_counts":dict(Counter(c.get("compensation_evidence","not_recorded_in_legacy_trial") for c in cases)),
+               "reviewed_target_met": bool(real and representative and run_row["state"] == "complete" and independent >= TARGET),
                "reviewed_eligible_gate_decisions": reviewed_eligible,
+               "eligible_gate_validation": "reviewed" if reviewed_eligible else "not_measured",
+               "reviewed_held_gate_decisions":reviewed_held,
+               "missed_eligible_rate": verdicts["missed_eligible"]/reviewed_held if reviewed_held else None,
                "hard_gate_violation_rate": (verdicts["hard_gate_violation"] / reviewed_eligible
                                               if reviewed_eligible else None),
                "screen_eligible": sum(c["eligible"] for c in cases),

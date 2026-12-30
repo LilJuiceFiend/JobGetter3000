@@ -158,20 +158,45 @@ def create_app(token,port,controller=None):
     def shadow_run(body:dict):
         from applypilot import shadow
         from applypilot.database import init_db
-        if set(body) - {"limit","inspect_forms","permission_confirmed"}:
+        if set(body) - {"limit","inspect_forms","permission_confirmed","cohort"}:
             raise ValueError("Unknown shadow run option")
         limit=body.get("limit",shadow.TARGET)
         inspect=body.get("inspect_forms",False)
+        cohort=body.get("cohort","representative")
+        if not isinstance(cohort,str) or cohort not in shadow.COHORTS:
+            raise ValueError("Invalid shadow cohort")
         if type(limit) is not int or not 1<=limit<=shadow.TARGET or type(inspect) is not bool or (
                 inspect and body.get("permission_confirmed") is not True):
             raise ValueError("Invalid shadow run options")
         def work():
             with budget.process_lock(operations.operation_root()/"operation.lock"):
-                return shadow.run(init_db(),limit=limit,inspect_forms=inspect,
+                return shadow.run(init_db(),limit=limit,inspect_forms=inspect,cohort=cohort,
                     permission_confirmed=body.get("permission_confirmed") is True,
                     stop_requested=ctl.cancel.is_set,notify=ctl.note)
         ctl.start("shadow",work)
         return {"status":"started"}
+
+    @app.post("/api/shadow-repair")
+    def shadow_repair(body:dict):
+        from applypilot import shadow_repair
+        if set(body)!={"limit","confirmed"} or body["confirmed"] is not True or type(body["limit"]) is not int or not 1<=body["limit"]<=shadow_repair.MAX_REPAIR:
+            raise ValueError("Confirm bounded evidence repair (1–25 per stage)")
+        ctl.start("shadow_repair",lambda:shadow_repair.run(limit=body["limit"],
+            notify=ctl.note,stop_requested=ctl.cancel.is_set,progress=ctl.safe_checkpoint))
+        return {"status":"started"}
+
+    @app.post("/api/shadow-bulk-feedback")
+    def shadow_bulk_feedback(body:dict):
+        from applypilot import shadow
+        if (set(body)!={"run_id","reason","items","confirmed"} or not isinstance(body["run_id"],str)
+                or not isinstance(body["reason"],str) or body["reason"] not in shadow.BULK_REASONS
+                or body["confirmed"] is not True or not isinstance(body["items"],list)
+                or not 1<=len(body["items"])<=shadow.TARGET or any(
+                    not isinstance(x,dict) or set(x)!={"case_id","evidence_sha256"} or not all(isinstance(v,str) for v in x.values())
+                    for x in body["items"])):
+            raise ValueError("Invalid bulk feedback")
+        return ctl.short_action("shadow_feedback",lambda conn:shadow.review_bulk(
+            conn,body["run_id"],body["reason"],body["items"],body["confirmed"])) or {"status":"started"}
 
     @app.post("/api/shadow-feedback")
     def shadow_feedback(body:dict):

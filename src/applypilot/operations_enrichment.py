@@ -13,11 +13,11 @@ from applypilot.operations_budget import stamp
 from applypilot.materials import posting_hash
 
 
-def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,progress=lambda:None):
+def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,progress=lambda:None, *, job_urls=None, cfg=None):
     from applypilot.discovery.registry import initialize
     initialize(conn)
     from applypilot.config import load_search_config
-    cfg=load_search_config() or {}
+    cfg=(load_search_config() or {}) if cfg is None else cfg
     opts=cfg.get("jobgetter",{})
     cfg_policy=load_policy()
     from applypilot.discovery.quality import rank_pending
@@ -28,7 +28,7 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     stats={"attempted":0,"enriched":0,"errors":0,"manual_only":0,"dice_attempted":0,"dice_enriched":0,"retry_deferred":0}
     from applypilot.discovery.board_adapters import available_boards
     from applypilot.discovery import dice_details
-    if "dice" in available_boards(cfg) and limit>0 and not stop_requested():
+    if job_urls is None and "dice" in available_boards(cfg) and limit>0 and not stop_requested():
         result=dice_details.process(conn,limit,stop_requested=stop_requested,progress=progress,sleep=sleep)
         for key,value in result.items():
             stats[key]+=value
@@ -50,6 +50,8 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
             if stop_requested():
                 break
             job=dict(row)
+            if job_urls is not None and job["url"] not in job_urls:
+                continue
             route=route_for(job.get("application_url") or job["url"])
             original=route_for(job["url"])
             if not route or (original and original.key!=route.key):

@@ -35,14 +35,19 @@ def plain(html):
 
 
 def normalize(provider, token, data):
+    # The same conservative extraction is used during retrieval and exact live
+    # verification, so a repaired salary is not immediately lost on re-fetch.
+    from applypilot.shadow_repair import salary_candidate
     if provider == "greenhouse":
         rows = data["jobs"]
         for item in rows:
-            yield {"url": item.get("absolute_url"), "title": item.get("title"),
+            job = {"url": item.get("absolute_url"), "title": item.get("title"),
                    "location": (item.get("location") or {}).get("name"),
                    "full_description": plain(item.get("content")), "salary": None,
                    "posted_at": item.get("first_published"),
                    "site": "greenhouse:" + token}
+            job["salary"] = salary_candidate(job)
+            yield job
     elif provider == "lever":
         for item in data:
             cat = item.get("categories") or {}
@@ -63,9 +68,14 @@ def normalize(provider, token, data):
                 interval = str(pay.get("interval") or "")
                 if interval in ("per-year-salary", "year", "yearly", "annual"):
                     salary = f"USD{pay['min']}-USD{pay['max']}/year"
-            yield {"url": item.get("hostedUrl"), "application_url": item.get("applyUrl"),
+                elif interval in ("per-hour-wage", "hour", "hourly", "hr"):
+                    salary = f"USD{pay['min']}-USD{pay['max']}/hour"
+            job = {"url": item.get("hostedUrl"), "application_url": item.get("applyUrl"),
                    "title": item.get("text"), "location": location, "salary": salary,
                    "full_description": desc.strip(), "site": "lever:" + token, "posted_at": item.get("createdAt")}
+            if salary is None:
+                job["salary"] = salary_candidate(job)
+            yield job
 
 
 def board_endpoint(provider, token):

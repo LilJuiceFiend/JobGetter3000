@@ -1,5 +1,7 @@
 """Durable opt-in rescore requests; retain the old score until a valid replacement."""
 from datetime import datetime,timezone
+import json
+import re
 from applypilot.materials import posting_hash
 
 def initialize(conn):
@@ -58,8 +60,16 @@ def store(conn,job,result,now):
     if inactive(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
         return False
     if current.get("fit_score") is not None:
+        prior_digest = digest
+        try:
+            prior = json.loads(current.get("fit_provenance") or "null")
+            candidate = prior.get("posting") if isinstance(prior,dict) else None
+            if isinstance(candidate,str) and re.fullmatch(r"[0-9a-f]{64}",candidate):
+                prior_digest = candidate
+        except (ValueError,TypeError):
+            pass
         conn.execute("INSERT INTO jobgetter_score_history(job_url,posting_sha256,fit_score,score_reasoning,scored_at,archived_at,fit_basis_points,fit_provenance) VALUES(?,?,?,?,?,?,?,?)",
-                     (job["url"],digest,current["fit_score"],current.get("score_reasoning"),current.get("scored_at"),now,current.get("fit_basis_points"),current.get("fit_provenance")))
+                     (job["url"],prior_digest,current["fit_score"],current.get("score_reasoning"),current.get("scored_at"),now,current.get("fit_basis_points"),current.get("fit_provenance")))
     from applypilot.autonomy import provenance
     raw, evidence = provenance(job,result,now)
     conn.execute("UPDATE jobs SET fit_score=?,score_reasoning=?,scored_at=?,fit_basis_points=?,fit_provenance=? WHERE url=?",
