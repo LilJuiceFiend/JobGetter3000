@@ -65,3 +65,38 @@ def test_company_saved_without_changing_approval_hash(db):
     assert posting_hash(refreshed)==before
     store_feed(db,[{**current,"company":"Conflicting name"}],Policy())
     assert workflow.job_for(db,current["url"])["company"]=="Acme"
+
+
+def test_remote_city_variants_exact_and_history_protected(db):
+    a=job(db,1,company="Acme, Inc.",title="Senior C# Developer",location="Remote Detroit",salary="$120k-$140k")
+    b=job(db,2,company="ACME INC",title="senior c# developer",location="Remote San Francisco",salary="USD120000-USD140000/year")
+    m=compare(a,b)
+    assert m["confidence"]==100 and m["automatic_duplicate"]
+    ledger.manual_applied(db,a)
+    assert duplicates.automatic_groups(db)=={b["url"]:a["url"]}
+    assert ledger.find_conflict(db,b)
+    assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]==2
+    assert db.execute("SELECT COUNT(*) FROM jobgetter_manual_duplicates").fetchone()[0]==0
+
+
+def test_confidence_pay_missing_overlap_and_requisition_conflict(db):
+    a=job(db,1,location="Remote Detroit")
+    b=job(db,2,location="Remote San Francisco",salary="$125k-$145k")
+    assert compare(a,b)["confidence"]==95
+    assert not compare(a,b)["automatic_duplicate"]
+    assert compare(a,{**b,"salary":None})["confidence"]==85
+    assert not compare(a,{**b,"salary":"competitive"})["automatic_duplicate"]
+    assert compare({**a,"salary":"$60-$72/hour"},{**b,"salary":"USD60-72/hr"})["confidence"]==100
+    assert not compare(a,{**b,"salary":a["salary"],"location":"San Francisco onsite"})["automatic_duplicate"]
+    a={**a,"url":"https://job-boards.greenhouse.io/acme/jobs/123"}
+    b={**b,"url":"https://job-boards.greenhouse.io/acme/jobs/456","salary":a["salary"]}
+    assert compare(a,b)["confidence"]<100 and not compare(a,b)["automatic_duplicate"]
+
+
+def test_rejected_exact_variant_suppressed_no_decision_mutation(db):
+    a=job(db,1,location="Remote Detroit")
+    b=job(db,2,location="Remote San Francisco")
+    operations_review.decide(db,a["url"],"dismiss",expected_hash=posting_hash(a))
+    assert duplicates.automatic_groups(db)=={b["url"]:a["url"]}
+    assert db.execute("SELECT COUNT(*) FROM jobgetter_review_decisions").fetchone()[0]==1
+    assert db.execute("SELECT jobgetter_state FROM jobs WHERE url=?",(b["url"],)).fetchone()[0]!= "duplicate"

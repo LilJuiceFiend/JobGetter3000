@@ -51,6 +51,9 @@ def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
     conflict=ledger.find_conflict(conn,job)
     if conflict:
         raise ValueError(conflict)
+    from applypilot.duplicates import automatic_groups
+    if job["url"] in automatic_groups(conn):
+        raise ValueError("Exact company, role and pay duplicate suppressed")
     route=approved_route(job,answer_data["approved_routes"])
     bundle=latest_valid(conn,material_root,job)
     if not bundle:

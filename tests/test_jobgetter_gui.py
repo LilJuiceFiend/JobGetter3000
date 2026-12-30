@@ -148,6 +148,20 @@ def test_browser_dashboard_controls():
                     if len(ctl.actions)>1: break
                     time.sleep(.05)
                 assert ctl.actions[-1]==("confirm","fixture","SUBMIT 123")
+                ctl.data["review"]=None
+                ctl.start=lambda kind,work:ctl.actions.append((kind,))
+                ctl.data.update(busy=True,kind="continuous")
+                page.get_by_role("button",name="Shadow trials").click()
+                page.get_by_text("Another operation is running (continuous).",exact=False).wait_for()
+                assert page.get_by_role("button",name="Run local shadow trial").is_disabled()
+                page.get_by_role("button",name="Stop current operation safely").click()
+                page.wait_for_timeout(250)
+                assert ctl.actions[-1]==("stop",)
+                ctl.data.update(busy=False,kind=None)
+                page.get_by_role("button",name="Run local shadow trial").click()
+                page.wait_for_timeout(250)
+                assert ctl.actions[-1]==("shadow",)
+
             finally:
                 browser.close()
     finally:

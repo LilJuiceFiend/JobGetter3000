@@ -62,6 +62,10 @@ def _sample(conn, jobs, opts, limit):
                 parent[root(i)] = root(owners[key])
             else:
                 owners[key] = i
+    automatic=duplicates.automatic_groups(conn,jobs)
+    positions={j["url"]:i for i,j in enumerate(jobs)}
+    for alias,canonical in automatic.items():
+        parent[root(positions[alias])]=root(positions[canonical])
     ranks = {}
     def rank(job):
         if job["url"] in ranks:
@@ -70,7 +74,7 @@ def _sample(conn, jobs, opts, limit):
         dt = lifecycle.parse(posted)
         recent = bool(dt and "T" in str(posted) and
                       0 <= (datetime.now(UTC) - dt).total_seconds() < 86400)
-        ranks[job["url"]] = (job.get("jobgetter_state") == "duplicate",
+        ranks[job["url"]] = (job["url"] in automatic or job.get("jobgetter_state") == "duplicate",
                 not (opts and opts["prioritize_postings_under_24_hours"] and recent),
                 -(job.get("fit_basis_points") or 0),
                 -(lifecycle.parse(job.get("posted_at") or job.get("discovered_at")) or

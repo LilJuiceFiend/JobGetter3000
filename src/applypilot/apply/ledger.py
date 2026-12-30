@@ -51,10 +51,16 @@ def find_conflict(conn, job):
         row = conn.execute("SELECT attempt_id FROM jobgetter_application_identities WHERE identity=?", (key,)).fetchone()
         if row:
             return "existing application reservation or submission: " + row[0]
-    for row in conn.execute("""SELECT url,application_url FROM jobs
-        WHERE applied_at IS NOT NULL OR apply_status IN ('applied','in_progress','submitted','uncertain')"""):
-        if keys & duplicates.keys(conn,dict(row)):
+    from applypilot.duplicate_matcher import exact_metadata
+    for row in conn.execute("""SELECT DISTINCT j.* FROM jobs j
+        LEFT JOIN jobgetter_application_attempts a ON a.job_url=j.url
+        WHERE j.applied_at IS NOT NULL OR j.apply_status IN ('applied','in_progress','submitted','uncertain')
+        OR a.state IN ('reserved','submitting','submitted','uncertain','manual_applied','reserved_recovered')"""):
+        prior=dict(row)
+        if keys & duplicates.keys(conn,prior):
             return "matching legacy application history"
+        if exact_metadata(job,prior):
+            return "matching company, role and pay in application history"
     return None
 
 

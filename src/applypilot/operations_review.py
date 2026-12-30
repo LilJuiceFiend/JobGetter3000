@@ -182,9 +182,10 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     dice_counts={"available":0,"queued":0,"failed":0}
     dice_sample=[]
     incomplete_candidates=[]
+    auto_duplicates=duplicates.automatic_groups(conn)
     for row in conn.execute("SELECT * FROM jobs WHERE "+incomplete_where+" ORDER BY discovered_at DESC,url"):
         job=dict(row)
-        if availability.inactive(conn,job):
+        if job["url"] in auto_duplicates or availability.inactive(conn,job):
             continue
         decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                               (job["url"],posting_hash(job))).fetchone()
@@ -207,13 +208,14 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
         FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
+    auto_rows=[{"duplicate_url":u,"canonical_url":v} for u,v in sorted(auto_duplicates.items())]
     from applypilot.discovery.board_adapters import available_boards
     from applypilot.operations_budget import settings
     from applypilot.discovery.registry import initialize as init_registry
     init_registry(conn)
     opts=settings(cfg)
     tracked=dice_details.tracking(conn,min_score,"dice" in available_boards(cfg),opts["enrichment_jobs"]>0,opts["scoring_jobs"]>0)
-    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
+    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"automatic_duplicates":auto_rows[:500],"automatic_duplicate_count":len(auto_rows),"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 
