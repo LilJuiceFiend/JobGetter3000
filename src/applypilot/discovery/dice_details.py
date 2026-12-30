@@ -43,7 +43,7 @@ def eligible(conn,job):
     from applypilot import availability
     from applypilot.apply import ledger
     from applypilot.operations_budget import day
-    if not guid_for(job) or job.get("full_description") or job.get("fit_score") is not None or job.get("applied_at") or job.get("apply_status") is not None or job.get("tailored_resume_path") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed"):
+    if not guid_for(job) or job.get("full_description") or job.get("fit_score") is not None or job.get("fit_basis_points") is not None or job.get("applied_at") or job.get("apply_status") is not None or job.get("tailored_resume_path") or job.get("archived_at") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed"):
         return False
     if availability.inactive(conn,job) or ledger.find_conflict(conn,job):
         return False
@@ -127,7 +127,7 @@ def fetch(guid):
         raise ValueError("Invalid Dice GUID")
     return asyncio.run(fetch_async(guid))
 
-def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:None,sleep=time.sleep):
+def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:None,sleep=time.sleep,*,job_urls=None):
     """Process only selected jobs; each request consumes one enrichment attempt."""
     from applypilot.operations_budget import stamp
     from applypilot import operations_review
@@ -140,14 +140,24 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
     conn.commit()
     stats={"attempted":0,"enriched":0,"errors":0}
     fetcher=fetcher or fetch
+    def protected(job):
+        if job_urls is None:
+            return False
+        from applypilot import investigation as inv, duplicates
+        return bool(inv.active_reason(conn,job,duplicates.automatic_groups(conn))
+                    or job.get("cover_letter_path")
+                    or conn.execute("SELECT 1 FROM jobgetter_materials WHERE job_url=?",(job["url"],)).fetchone()
+                    or conn.execute("SELECT 1 FROM jobgetter_review_decisions WHERE job_url=?",(job["url"],)).fetchone())
     for job in pending(conn):
+        if job_urls is not None and job["url"] not in job_urls:
+            continue
         if stop_requested() or stats["attempted"]>=limit:
             break
         pause=conn.execute("SELECT until FROM discovery_provider_pause WHERE provider='dice'").fetchone()
         if pause and pause[0]>time.time():
             break
         current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
-        if not current or posting_hash(dict(current))!=posting_hash(job) or not eligible(conn,dict(current)):
+        if not current or posting_hash(dict(current))!=posting_hash(job) or not eligible(conn,dict(current)) or protected(dict(current)):
             continue
         stats["attempted"]+=1
         log.info("Dice detail: fetching %s",str(job.get("title") or "")[:120])
@@ -157,7 +167,7 @@ def process(conn,limit,fetcher=None,stop_requested=lambda:False,progress=lambda:
                 raise DetailError()
             conn.execute("BEGIN IMMEDIATE")
             current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
-            if current and posting_hash(dict(current))==posting_hash(job) and eligible(conn,dict(current)):
+            if current and posting_hash(dict(current))==posting_hash(job) and eligible(conn,dict(current)) and not protected(dict(current)):
                 conn.execute("""UPDATE jobs SET full_description=?,description=?,detail_scraped_at=?,detail_error=NULL
                     WHERE url=?""",(description.strip(),description.strip()[:500],stamp(),job["url"]))
                 current=dict(conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone())
