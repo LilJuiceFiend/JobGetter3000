@@ -44,19 +44,30 @@ function renderFunnel(parent,d){
  if(!d){parent.append(el("p","Selection diagnostics were not recorded for this run."));return;}
  parent.append(el("p",d.input+" "+nice(d.unit)+" · "+d.distinct_identities+" distinct identities · "+d.active+" locally active · "+d.relevant+" active with promising fit or role hint · "+d.selected+" selected."));
  parent.append(el("p","Inventory signals (overlapping): "+d.high_fit_hint+" high-fit hints · "+d.recently_discovered+" recently discovered · "+d.publication_unknown+" unknown publication · "+d.missing_description+" missing descriptions."));
+ if(d.version>=2){
+  parent.append(el("p","Unscored bootstrap: "+d.bootstrap_runnable+" runnable before freshness / identity / stage limits · "+d.bootstrap_selected+" selected. Role hints rank work; they do not establish fit."));
+  const score=el("div");table(score,["Stored score distribution (raw minimum "+(d.minimum_raw_fit_basis_points/100)+"/10)","Inventory","Active"],Object.entries(d.score_distribution||{}).map(([k,v])=>[nice(k),v,d.active_score_distribution?.[k]||0]));parent.append(score);
+  const provenance=el("div");table(provenance,["Assessment provenance","Count"],Object.entries(d.provenance_distribution||{}).map(([k,v])=>[nice(k),v]));parent.append(provenance);
+ }
  if(d.older_active_fallback_used)parent.append(el("p","No recent runnable candidates. Older/undated active investigation fallback used; not proof of current availability."));
  if(d.no_work_reason)parent.append(el("strong","No work: "+nice(d.no_work_reason)));
  const freshness=el("div");table(freshness,["Publication / discovery evidence","Inventory","Selected"],Object.entries(d.inventory_freshness||{}).map(([k,v])=>[nice(k),v,d.selected_freshness?.[k]||0]));parent.append(freshness);
- const exclusions=el("div");table(exclusions,["First exclusion (non-overlapping)","Count"],Object.entries(d.excluded||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>[nice(k),v]));parent.append(exclusions);
+ const exclusions=el("div");table(exclusions,d.version>=2?["First exclusion (non-overlapping)","Count","Unscored","Previously scored / invalid"]:["First exclusion (non-overlapping)","Count"],Object.entries(d.excluded||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>d.version>=2?[nice(k),v,d.excluded_score_distribution?.[k]?.unscored||0,v-(d.excluded_score_distribution?.[k]?.unscored||0)]:[nice(k),v]));parent.append(exclusions);
+ if(d.version>=2){
+  const details=el("details");details.append(el("summary","Inspect redacted exclusion examples (up to 3 per reason)"));
+  details.append(el("p","Posting references are hashed; only fixed role/stack terms, score status and freshness are retained. Examples are illustrative, not a representative sample."));
+  const examples=el("div");table(examples,["First exclusion / reference","Recognized role / technology terms","Stored assessment","Evidence"],Object.entries(d.exclusion_samples||{}).flatMap(([reason,rows])=>rows.map(r=>[nice(reason)+" · "+r.posting_ref,[...(r.role_terms||[]),...(r.stack_terms||[])].join(", ")||"No fixed terms",nice(r.score_band)+(r.raw_fit_basis_points!=null?" · raw "+(r.raw_fit_basis_points/100):r.rounded_fit!=null?" · rounded "+r.rounded_fit:""),nice(r.freshness)+" · "+(r.has_full_description?"full description present":"description missing")])));details.append(examples);parent.append(details);
+ }
 }
 function renderRepair(result){
  const target=$("shadow-repair-diagnostics");target.replaceChildren();
- if(!result){$("shadow-repair-status").textContent="No 8.6.3 repair report recorded.";return;}
+ if(!result){$("shadow-repair-status").textContent="No repair report recorded.";return;}
  $("shadow-repair-status").textContent="Last repair: "+nice(result.status);
  for(const [k,v] of Object.entries(result.stages||{})){
-  const section=el("div");section.append(el("h3",nice(k)),el("p",nice(v.state)+" · "+(v.actual||0)+" work units"+(v.salary_repaired!=null?" · "+v.salary_repaired+" pay repairs":"")+(v.enriched!=null?" · "+v.enriched+" descriptions":"")+(v.scored!=null?" · "+v.scored+" reassessed":"")+(v.cloud_requests!=null?" · "+v.cloud_requests+" cloud / "+(v.local_requests||0)+" local model requests":"")));
+  const section=el("div");section.append(el("h3",nice(k)),el("p",nice(v.state)+" · "+(v.actual||0)+" work units"+(v.salary_repaired!=null?" · "+v.salary_repaired+" pay repairs":"")+(v.enriched!=null?" · "+v.enriched+" descriptions":"")+(v.scored!=null?" · "+v.scored+" scored / reassessed":"")+(v.cloud_requests!=null?" · "+v.cloud_requests+" cloud / "+(v.local_requests||0)+" local model requests":"")));
   if(v.no_work_reason)section.append(el("strong","No work: "+nice(v.no_work_reason)));
   if(v.error_type)section.append(el("p","Stage failed: "+v.error_type+" (reserved units may have been retained)."));
+  if(v.dice_attempted) section.append(el("p",v.dice_attempted+" Dice detail attempts · "+(v.dice_enriched||0)+" recovered descriptions."));
   if(v.selection)renderFunnel(section,v.selection);
   for(const key of ["manual_only","retry_deferred","provider_disabled","provider_paused"])if(v[key])section.append(el("p",nice(key)+": "+v[key]));
   target.append(section);
@@ -87,7 +98,7 @@ $("shadow-view").onchange=renderShadow;
 $("shadow-bulk-reason").onchange=renderShadow;
 $("shadow-select-group").onclick=()=>{for(const input of document.querySelectorAll(".shadow-bulk-case"))input.checked=true;};
 $("shadow-bulk-save").onclick=()=>{const data=shadowData(),reason=$("shadow-bulk-reason").value,items=[...document.querySelectorAll(".shadow-bulk-case:checked")].map(x=>({case_id:x.dataset.caseId,evidence_sha256:x.dataset.digest}));if(!items.length||!data?.run)return notice("Select at least one held case.",true);if(confirm("Confirm "+items.length+" selected cases have this sufficient hold? This is not independent validation or approval to apply."))act("shadow-bulk-feedback",{run_id:data.run.id,reason,items,confirmed:true});};
-$("shadow-repair").onclick=()=>{const limit=Number($("shadow-repair-limit").value);if(!Number.isInteger(limit)||limit<1||limit>25)return notice("Choose 1–25 per stage.",true);if(confirm("Repair up to "+limit+" postings per stage using permitted retrieval and configured scoring? Existing evidence is retained; no applications will be submitted."))act("shadow-repair",{limit,confirmed:true});};
+$("shadow-repair").onclick=()=>{const limit=Number($("shadow-repair-limit").value);if(!Number.isInteger(limit)||limit<1||limit>25)return notice("Choose 1–25 per stage.",true);if(confirm("Repair up to "+limit+" postings per stage using permitted retrieval (including enabled Dice details) and configured scoring? Existing evidence is retained; no applications will be submitted."))act("shadow-repair",{limit,confirmed:true});};
 $("shadow-run").onclick=()=>startShadow(false);
 $("shadow-inspect").onclick=()=>startShadow(true);
 $("shadow-stop").onclick=()=>act("stop");

@@ -80,7 +80,7 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
         raise ValueError("Unknown repair stage")
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
     groups, suppressed, links = inv.identity_groups(conn, jobs)
-    funnel = inv.Funnel(jobs, distinct=len(set(groups.values())))
+    funnel = inv.Funnel(jobs, distinct=len(set(groups.values())),opts=opts,policy=policy,context=context)
     ranked = []
     # Evaluate retry timing before applying the cap, including stale digest
     # handling from the normal scoring retry implementation.
@@ -88,9 +88,9 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
     for job in jobs:
         reason = inv.active_reason(conn,job,suppressed,links)
         if reason:
-            funnel.excluded[reason]+=1
+            funnel.exclude(reason,job)
             continue
-        funnel.active+=1
+        funnel.mark_active(job)
         plausible, high, priority = inv.relevant(job,cfg,policy,funnel.now)
         if plausible:
             funnel.relevant+=1
@@ -101,8 +101,8 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
             reason="existing_review_decision"
         elif assess(job,policy)["state"]=="reject":
             reason="deterministic_policy_reject"
-        elif not plausible:
-            reason="no_promising_fit_or_role_hint"
+        elif not plausible and not inv.bootstrap(job):
+            reason="historical_score_without_high_fit_hint"
         else:
             pay=autonomy.compensation(job)
             if pay and pay[1] < opts[{"salary":"minimum_remote_annual_salary","contract":"minimum_remote_contract_hourly","1099":"minimum_remote_1099_hourly"}[pay[0]]]:
@@ -111,7 +111,7 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
                 if job.get("full_description"):
                     if not salary_candidate(job):
                         reason="no_supported_pay_repair"
-                elif job.get("fit_score") is not None or job.get("apply_status") is not None:
+                elif not inv.unscored(job) or job.get("apply_status") is not None:
                     reason="description_repair_requires_unscored_unprotected_record"
                 else:
                     reason=route_reason(conn,job,cfg,funnel.now.timestamp())
@@ -126,10 +126,11 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
             # Unknown compensation/remote scope/legal/qualification facts
             # are deliberate application holds, NOT prerequisites for scoring.
         if reason:
-            funnel.excluded[reason]+=1
+            funnel.exclude(reason,job)
             continue
         freshness=inv.freshness(job,funnel.now)
-        ranked.append((inv.rank(job,high,priority,opts,funnel.now),job,freshness))
+        funnel.bootstrap_runnable+=int(inv.bootstrap(job))
+        ranked.append((inv.rank(job,high,priority,opts,funnel.now,hinted=plausible),job,freshness))
     selected=[]
     seen=set()
     # Do not fill a recent investigation batch with older postings. If
@@ -138,13 +139,14 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
     for _,job,fresh in sorted(ranked,key=lambda item:item[0]):
         group=groups[job["url"]]
         if recent_runnable and fresh not in inv.RECENT:
-            funnel.excluded["older_active_fallback_not_needed"]+=1
+            funnel.exclude("older_active_fallback_not_needed",job)
         elif group in seen:
-            funnel.excluded["same_exact_identity"]+=1
+            funnel.exclude("same_exact_identity",job)
         elif len(selected)>=limit:
-            funnel.excluded["bounded_stage_limit"]+=1
+            funnel.exclude("bounded_stage_limit",job)
         else:
             selected.append(job)
+            funnel.bootstrap_selected+=int(inv.bootstrap(job))
             seen.add(group)
     if diagnostics is not None:
         diagnostics.update(funnel.finish(selected))
@@ -216,7 +218,7 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
     def enrichment(n):
         diagnostics={}
         selected = candidates(conn, cfg, policy, opts, prepare(), stage="enrichment", limit=n, diagnostics=diagnostics)
-        stats = {"attempted":0, "enriched":0, "salary_repaired":0, "errors":0, "selected":len(selected), "manual_only":0, "retry_deferred":0, "provider_disabled":0, "provider_paused":0, "selection":diagnostics}
+        stats = {"attempted":0, "enriched":0, "salary_repaired":0, "errors":0, "selected":len(selected), "manual_only":0, "retry_deferred":0, "provider_disabled":0, "provider_paused":0, "dice_attempted":0, "dice_enriched":0, "selection":diagnostics}
         for job in selected:
             if stop_requested():
                 break
@@ -226,7 +228,7 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
                 stats["salary_repaired"] += int(repair_salary(conn, job, candidate))
             elif not job.get("full_description"):
                 r = enrich(conn, 1, stop_requested=stop_requested, progress=progress, job_urls={job["url"]}, cfg=cfg)
-                for key in ("attempted","enriched","errors","manual_only","retry_deferred","provider_disabled","provider_paused"):
+                for key in ("attempted","enriched","errors","manual_only","retry_deferred","provider_disabled","provider_paused","dice_attempted","dice_enriched"):
                     stats[key] += r[key]
                 if r["enriched"]:
                     # Newly fetched full text can supply a labelled rate.

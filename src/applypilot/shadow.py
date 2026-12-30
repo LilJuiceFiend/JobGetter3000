@@ -53,7 +53,7 @@ def _now():
     return datetime.now(UTC).isoformat()
 
 
-def _sample(conn, jobs, opts, limit, cohort="representative", *, cfg=None, policy=None, diagnostics=None):
+def _sample(conn, jobs, opts, limit, cohort="representative", *, cfg=None, policy=None, diagnostics=None, context=None):
     """One representative per connected exact identity group; balance provider
     and likely eligibility strata, favor verified publication freshness within
     each. This is a purposive sample, not a random population estimate.
@@ -84,35 +84,37 @@ def _sample(conn, jobs, opts, limit, cohort="representative", *, cfg=None, polic
         policy=policy or load_policy()
         opts=opts or autonomy.DEFAULTS
         cfg=cfg or {}
-        funnel=inv.Funnel(list(groups.values()),distinct=len(groups))
+        funnel=inv.Funnel(list(groups.values()),distinct=len(groups),opts=opts,policy=policy,context=context)
         ranked=[]
         for job in groups.values():
             reason=inv.active_reason(conn,job,automatic,links)
             if reason:
-                funnel.excluded[reason]+=1
+                funnel.exclude(reason,job)
                 continue
-            funnel.active+=1
+            funnel.mark_active(job)
             plausible,high,priority=inv.relevant(job,cfg,policy,funnel.now)
             if plausible:
                 funnel.relevant+=1
             freshness=inv.freshness(job,funnel.now)
             if assess(job,policy)["state"]=="reject":
-                funnel.excluded["deterministic_policy_reject"]+=1
-            elif not plausible:
-                funnel.excluded["no_promising_fit_or_role_hint"]+=1
+                funnel.exclude("deterministic_policy_reject",job)
+            elif not plausible and not inv.bootstrap(job):
+                funnel.exclude("historical_score_without_high_fit_hint",job)
             elif freshness not in inv.RECENT and not high:
-                funnel.excluded["older_or_undated_without_high_fit"]+=1
+                funnel.exclude("older_or_undated_without_high_fit",job)
             else:
-                ranked.append((inv.rank(job,high,priority,opts,funnel.now),job,freshness))
+                funnel.bootstrap_runnable+=int(inv.bootstrap(job))
+                ranked.append((inv.rank(job,high,priority,opts,funnel.now,hinted=plausible),job,freshness))
         recent_runnable=any(fresh in inv.RECENT for _,_,fresh in ranked)
         selected=[]
         for _,job,fresh in sorted(ranked,key=lambda item:item[0]):
             if recent_runnable and fresh not in inv.RECENT:
-                funnel.excluded["older_active_fallback_not_needed"]+=1
+                funnel.exclude("older_active_fallback_not_needed",job)
             elif len(selected)>=limit:
-                funnel.excluded["bounded_sample_limit"]+=1
+                funnel.exclude("bounded_sample_limit",job)
             else:
                 selected.append(job)
+                funnel.bootstrap_selected+=int(inv.bootstrap(job))
         if diagnostics is not None:
             diagnostics.update(funnel.finish(selected,unit="distinct_identity_representatives"))
             diagnostics["older_active_fallback_used"]=bool(selected and not recent_runnable)
@@ -264,7 +266,7 @@ def run(conn, cfg=None, *, limit=TARGET, inspect_forms=False, permission_confirm
         answer_id, answers = None, None
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
     diagnostics={}
-    selected, distinct = _sample(conn, jobs, opts, limit, cohort,cfg=cfg,policy=policy,diagnostics=diagnostics)
+    selected, distinct = _sample(conn, jobs, opts, limit, cohort,cfg=cfg,policy=policy,diagnostics=diagnostics,context=context)
     run_id = secrets.token_hex(16)
     policy_hash = sha(canonical({"autonomy": opts, "score_policy": asdict(policy), "candidate": context}))
     conn.execute("INSERT INTO jobgetter_shadow_runs (id,started_at,ended_at,state,evidence_class,mode,inventory_count,distinct_count,sample_count,policy_sha256,cohort,selection_json) VALUES (?,?,NULL,'running',?,?,?,?,?,?,?,?)",
