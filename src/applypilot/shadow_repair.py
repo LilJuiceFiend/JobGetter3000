@@ -71,16 +71,18 @@ def compensation_evidence(job):
     return "no_explicit_pay_evidence_found"
 
 
-def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=None):
+def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=None, legacy_only=False, paired_only=False):
     """Select runnable investigation work, not application-ready postings."""
     from applypilot import investigation as inv
     from applypilot.operations_enrichment import route_reason
     from applypilot.scoring import retry
-    if stage not in ("enrichment","scoring"):
+    if stage not in ("enrichment","scoring") or ((legacy_only or paired_only) and stage!="scoring") or (legacy_only and paired_only):
         raise ValueError("Unknown repair stage")
     jobs = [dict(r) for r in conn.execute("SELECT * FROM jobs")]
     groups, suppressed, links = inv.identity_groups(conn, jobs)
     funnel = inv.Funnel(jobs, distinct=len(set(groups.values())),opts=opts,policy=policy,context=context)
+    if legacy_only:
+        limit=min(MAX_REPAIR,limit)
     ranked = []
     # Evaluate retry timing before applying the cap, including stale digest
     # handling from the normal scoring retry implementation.
@@ -92,6 +94,10 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
             continue
         funnel.mark_active(job)
         plausible, high, priority = inv.relevant(job,cfg,policy,funnel.now)
+        if legacy_only or paired_only:
+            from applypilot.scoring.calibration import technical_hint
+            plausible, bonus = technical_hint(job,cfg)
+            priority += bonus
         if plausible:
             funnel.relevant+=1
         if (job.get("tailored_resume_path") or job.get("cover_letter_path")
@@ -101,7 +107,13 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
             reason="existing_review_decision"
         elif assess(job,policy)["state"]=="reject":
             reason="deterministic_policy_reject"
-        elif not plausible and not inv.bootstrap(job):
+        elif legacy_only and (inv.unscored(job) or autonomy.valid_provenance(job,policy,context) is not None):
+            reason="not_stale_assessment"
+        elif (legacy_only or paired_only) and inv.freshness(job,funnel.now) not in inv.RECENT:
+            reason="legacy_not_recent"
+        elif (legacy_only or paired_only) and not plausible:
+            reason="legacy_no_technical_hint"
+        elif not (legacy_only or paired_only) and not plausible and not inv.bootstrap(job):
             reason="historical_score_without_high_fit_hint"
         else:
             pay=autonomy.compensation(job)
@@ -119,7 +131,7 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
                 reason="description_required_for_scoring"
             elif len(job["full_description"])>10000:
                 reason="description_exceeds_scoring_context"
-            elif autonomy.valid_provenance(job,policy,context) is not None:
+            elif not paired_only and autonomy.valid_provenance(job,policy,context) is not None:
                 reason="assessment_already_current"
             elif job["url"] not in due:
                 reason="scoring_retry_deferred"
@@ -130,7 +142,7 @@ def candidates(conn, cfg, policy, opts, context, *, stage, limit, diagnostics=No
             continue
         freshness=inv.freshness(job,funnel.now)
         funnel.bootstrap_runnable+=int(inv.bootstrap(job))
-        ranked.append((inv.rank(job,high,priority,opts,funnel.now,hinted=plausible),job,freshness))
+        ranked.append((inv.rank({**job,"fit_score":None,"fit_basis_points":None} if (legacy_only or paired_only) else job,False if (legacy_only or paired_only) else high,priority,opts,funnel.now,hinted=plausible),job,freshness))
     selected=[]
     seen=set()
     # Do not fill a recent investigation batch with older postings. If
@@ -193,7 +205,7 @@ def initialize(conn):
     conn.commit()
 
 
-def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False, progress=lambda:None):
+def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False, progress=lambda:None, legacy_only=False):
     """Use the normal operation lock, task caps, retries and budget accounting.
     No discovery, materials, form access, or application stage is registered.
     """
@@ -243,19 +255,19 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
     def scoring(n):
         context = prepare()
         diagnostics={}
-        selected = candidates(conn,cfg,policy,opts,context,stage="scoring",limit=n,diagnostics=diagnostics)
+        selected = candidates(conn,cfg,policy,opts,context,stage="scoring",limit=n,diagnostics=diagnostics,legacy_only=legacy_only)
         conn.commit()
         if not RESUME_PATH.is_file():
             return {"actual":0,"errors":0,"resume_required":True,"selection":diagnostics,"no_work_reason":"resume_required"}
         if not selected:
             return {"actual":0,"errors":0,"scored":0,"selection":diagnostics,"no_work_reason":diagnostics["no_work_reason"]}
-        r = scorer._run_batched(conn, RESUME_PATH.read_text(encoding="utf-8"), selected, stop_requested, progress)
+        r = scorer._run_batched(conn, RESUME_PATH.read_text(encoding="utf-8"), selected, stop_requested, progress, **({"protect_history":True} if legacy_only else {}))
         actual=r["scored"]+r["errors"]
         return {**r, "actual":actual,"selection":diagnostics,
                 **({"no_work_reason":"stopped_before_work" if stop_requested() else "scorer_returned_no_work"} if not actual else {})}
     report,_ = operations.run(conn=conn,cfg=cfg,stages={"enrichment_jobs":enrichment,"scoring_jobs":scoring},
-        stage_order=("enrichment_jobs","scoring_jobs"),stage_caps={"enrichment_jobs":limit,"scoring_jobs":limit},
-        notify=notify,stop_requested=stop_requested,progress=progress,operation_kind="shadow_repair")
+        stage_order=("scoring_jobs",) if legacy_only else ("enrichment_jobs","scoring_jobs"),stage_caps={"enrichment_jobs":limit,"scoring_jobs":limit},
+        notify=notify,stop_requested=stop_requested,progress=progress,operation_kind="legacy_reassessment" if legacy_only else "shadow_repair")
     stages=report["stages"]
     for detail in stages.values():
         if detail["state"]=="disabled":
@@ -263,7 +275,7 @@ def run(cfg=None, *, limit=MAX_REPAIR, notify=print, stop_requested=lambda:False
     status=report["state"]
     if status=="complete" and not any(d.get("actual") for d in stages.values()):
         status="no_work"
-    return {"status":status,"stages":stages,"submission_authorized":False}
+    return {"status":status,"stages":stages,"operation_kind":"legacy_reassessment" if legacy_only else "shadow_repair","submission_authorized":False}
 
 
 def latest_report(conn):
@@ -271,9 +283,9 @@ def latest_report(conn):
     import json
     row=conn.execute("""SELECT report FROM jobgetter_operation_runs
         WHERE report IS NOT NULL AND json_valid(report)
-        AND json_extract(report,'$.operation_kind')='shadow_repair'
+        AND json_extract(report,'$.operation_kind') IN ('shadow_repair','legacy_reassessment')
         ORDER BY started DESC LIMIT 1""").fetchone()
     if not row:
         return None
     r=json.loads(row[0])
-    return {"status":r["state"],"stages":r["stages"],"run_id":r["run_id"],"submission_authorized":False}
+    return {"status":r["state"],"stages":r["stages"],"run_id":r["run_id"],"operation_kind":r.get("operation_kind"),"submission_authorized":False}

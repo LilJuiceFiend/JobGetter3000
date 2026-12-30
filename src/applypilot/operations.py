@@ -53,7 +53,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
     return {"verification_jobs":verification,"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 
 
-def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answer_root=None):
+def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answer_root=None,*,sweep_inventory=True):
     registry.initialize(conn)
     ledger.initialize(conn)
     from applypilot.discovery.expansion import authorized
@@ -71,7 +71,8 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
         import json
         coverage["latest_discovery_run"]=json.loads(last[0])
     from applypilot.lifecycle import sweep
-    sweep(conn,cfg)
+    if sweep_inventory:
+        sweep(conn,cfg)
     stats=get_stats(conn)
     from applypilot.discovery.quality import source_yield
     coverage["inventory_yield"]=source_yield(conn,opts["min_score"])
@@ -89,7 +90,7 @@ def build_report(conn,run_id,date,state,stages,cfg,opts,material_root=None,answe
             "application_execution":"never performed by daily runner"}
 
 
-def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False,stage_order=None,stage_caps=None,operation_kind=None):
+def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_root=None,notify=print,stop_requested=lambda:False,progress=lambda:None,materials_only=False,scoring_only=False,discovery_only=False,stage_order=None,stage_caps=None,operation_kind=None,sweep_inventory=True):
     from applypilot.jobgetter_router import enabled
     if not enabled():
         raise ValueError("Set JOBGETTER_ROUTING=1")
@@ -114,7 +115,8 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
             using_default = stages is None
             stages=stages if stages is not None else default_stages(conn,cfg,opts,stop_requested,progress)
             from applypilot.lifecycle import sweep
-            sweep(conn,cfg)
+            if sweep_inventory:
+                sweep(conn,cfg)
             for kind in (stage_order if stage_order is not None else ("material_jobs",) if materials_only else ("scoring_jobs",) if scoring_only else ("discovery_runs",) if discovery_only else tuple(k for k in all_stages if k in stages)):
                 if stop_requested():
                     state="stopped"
@@ -168,9 +170,9 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                 progress()
             if stop_requested():
                 state="stopped"
-            if state=="complete" and results and all(r["state"] in ("no_work","disabled") for r in results.values()) and (any(r["state"]=="no_work" for r in results.values()) or operation_kind=="shadow_repair"):
+            if state=="complete" and results and all(r["state"] in ("no_work","disabled") for r in results.values()) and (any(r["state"]=="no_work" for r in results.values()) or operation_kind in ("shadow_repair","legacy_reassessment","scoring_calibration")):
                 state="no_work"
-            report=build_report(conn,ident,date,state,results,cfg,opts,material_root,answer_root)
+            report=build_report(conn,ident,date,state,results,cfg,opts,material_root,answer_root,sweep_inventory=sweep_inventory)
             if operation_kind:
                 report["operation_kind"]=operation_kind
             path=review.write_reports(directory/"reports",report)

@@ -185,6 +185,24 @@ def create_app(token,port,controller=None):
             notify=ctl.note,stop_requested=ctl.cancel.is_set,progress=ctl.safe_checkpoint))
         return {"status":"started"}
 
+    @app.post("/api/legacy-reassessment")
+    def legacy_reassessment(body:dict):
+        from applypilot import shadow_repair
+        if set(body)!={"limit","confirmed"} or body["confirmed"] is not True or type(body["limit"]) is not int or not 1<=body["limit"]<=25:
+            raise ValueError("Confirm legacy reassessment (1–25)")
+        ctl.start("shadow_repair",lambda:shadow_repair.run(limit=body["limit"],legacy_only=True,
+            notify=ctl.note,stop_requested=ctl.cancel.is_set,progress=ctl.safe_checkpoint))
+        return {"status":"started"}
+
+    @app.post("/api/scoring-calibration")
+    def scoring_calibration(body:dict):
+        from applypilot.scoring import calibration
+        if set(body)!={"limit","confirmed"} or body["confirmed"] is not True or type(body["limit"]) is not int or not 2<=body["limit"]<=calibration.MAX_PAIRS:
+            raise ValueError("Confirm paired calibration (2–10 cases)")
+        ctl.start("scoring_calibration",lambda:calibration.run(limit=body["limit"],confirmed=True,
+            notify=ctl.note,stop_requested=ctl.cancel.is_set,progress=ctl.safe_checkpoint))
+        return {"status":"started"}
+
     @app.post("/api/shadow-bulk-feedback")
     def shadow_bulk_feedback(body:dict):
         from applypilot import shadow
