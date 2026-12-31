@@ -202,7 +202,7 @@ def verify_bundle(root, job, bundle_id, approval=None):
     return {"bundle_id": bundle_id, "manifest": manifest, "paths": paths}
 
 
-def eligible_jobs(conn, min_score=8, manual_approval=None):
+def eligible_jobs(conn, min_score=8, manual_approval=None, *, review_candidate=None):
     # Old prepared files are not approval. Re-evaluate state without discarding
     # legacy history; applied, in-progress, and duplicate jobs remain excluded.
     from applypilot.jobgetter_policy import assess, load_policy, identity_keys
@@ -226,7 +226,7 @@ def eligible_jobs(conn, min_score=8, manual_approval=None):
             continue
         if job.get("apply_status") not in (None, "failed") or not job.get("full_description"):
             continue
-        if ((job.get("fit_score") or 0) < min_score and not (manual_approval and manual_approval(job))) or assess(job, policy)["state"] == "reject":
+        if ((job.get("fit_score") or 0) < min_score and not (manual_approval and manual_approval(job)) and not (review_candidate and review_candidate(job))) or assess(job, policy)["state"] == "reject":
             continue
         if keys & seen or job.get("jobgetter_state") in ("reject","duplicate"):
             continue

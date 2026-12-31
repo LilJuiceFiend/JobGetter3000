@@ -4,6 +4,7 @@ from applypilot import autonomy, investigation
 from applypilot.materials import posting_hash
 
 PROFESSIONAL_VERSION = "professional-fit-diagnostic-v1"
+REVIEW_SELECTION_VERSION = "professional-review-v1"
 
 
 def professional_fit(job, policy, context):
@@ -21,6 +22,14 @@ def professional_fit(job, policy, context):
             "submission_authorized":False}
 
 
+def review_candidate(job, min_score, policy, context):
+    """Advisory review only; a current professional score is not raw eligibility."""
+    if (job.get("fit_score") or 0)>=min_score:
+        return True
+    fit=professional_fit(job,policy,context)
+    return bool(fit and fit["basis_points"]>=min_score*100)
+
+
 def choice(conn, url, expected, decision, min_score, policy):
     """Yes means intent to apply/prepare, never authorization to submit.
     Later means tomorrow in the local calendar. Reject uses adaptive_feedback.
@@ -33,11 +42,12 @@ def choice(conn, url, expected, decision, min_score, policy):
         raise ValueError("Invalid choice")
     workflow.setup(conn)
     operations_review.initialize(conn)
+    context=autonomy.current_context(conn)
     conn.execute("BEGIN IMMEDIATE")
     try:
         job=workflow.job_for(conn,url)
         if (job["url"]!=url or posting_hash(job)!=expected or investigation.active_reason(conn,job,duplicates.automatic_groups(conn))
-                or not job.get("full_description") or (job.get("fit_score") or 0)<min_score
+                or not job.get("full_description") or not review_candidate(job,min_score,policy,context)
                 or assess(job,policy)["state"]=="reject"):
             raise ValueError("Posting no longer reviewable")
         # Do not overwrite approval or an older rejection; restore in advanced inventory.

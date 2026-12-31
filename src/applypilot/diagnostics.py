@@ -27,7 +27,7 @@ NUMBERS={"actual","attempted","enriched","errors","scored","stale_results","new"
          "applied","material_records","legacy_tailored","successful","unclassified","in_flight","interrupted",
          "routes_known","retry_deferred","eligible","held","dismissed","deferred","match_review","materials_needed",
          "documents_review","ready_to_apply","manual","inspection","answer_approval_needed","route_approval_needed",
-         "recorded","qualification_reviewed","screen_eligible","fully_inspected_plans","identity_holds","fresh_under_24h",
+         "professional_fit_review","recorded","qualification_reviewed","screen_eligible","fully_inspected_plans","identity_holds","fresh_under_24h",
          "current_raw_below_threshold","pay_location_ceiling_below_threshold","missing_or_stale",
          "reviewed","bulk_reviewed","independent_reviewed","reviewed_eligible_gate_decisions","reviewed_held_gate_decisions",
          "hard_gate_violations_reviewed","missed_eligible_reviewed","plan_problems_reviewed","unresolved","identity_false_eligible"}
@@ -43,7 +43,10 @@ REASONS={"automatic_duplicate","manual_or_stored_duplicate","archived","closed_o
          "older_or_undated_without_high_fit","no_promising_fit_or_role_hint"}
 NO_WORK={"no_candidates_after_exclusions","stopped_before_work","stage_disabled_in_settings","resume_required",
          "selected_items_no_longer_runnable","scorer_returned_no_work","approved_cloud_summary_and_cloud_access_required",
-         "scoring_budget_below_two_control_pairs"}
+         "scoring_budget_below_two_control_pairs","no_enabled_sources","source_claim_lost",
+         "discovery_time_budget","providers_paused","sources_in_cooldown","no_supported_description_routes",
+         "no_enrichment_ready_jobs","enrichment_retry_or_provider_hold","no_score_ready_jobs","scoring_retry_deferred","no_approved_material_work"}
+SCHEDULE={"enabled_sources","due_sources","provider_paused","cooldown_sources","next_due_seconds"}
 AXES=("technical","transferable","seniority","salary","location")
 
 
@@ -97,6 +100,7 @@ def stages(value):
     return {k:{**counts(v),"state":enum(v.get("state"),STATES),
         "no_work_reason":enum(v.get("no_work_reason"),NO_WORK,"none_or_other"),
         "selection":selection(v.get("selection")),
+        **({"source_schedule":counts(v["source_schedule"],SCHEDULE)} if "source_schedule" in v else {}),
         **({"pairs":pairs(v["pairs"])} if "pairs" in v else {})} for k,v in value.items() if k in STAGES and isinstance(v,dict)}
 
 
@@ -144,7 +148,8 @@ def bundle(snapshot, cfg, root=None):
     shadow=snapshot.get("shadow") or {}
     repair=snapshot.get("shadow_repair") or {}
     calibration=snapshot.get("calibration_report") or {}
-    summary={"version":1,"settings":operations_budget.settings(cfg),"autonomy":policy_settings,
+    from applypilot.purpose import REVIEW_SELECTION_VERSION
+    summary={"version":1,"review_selection_version":enum((report.get("review") or {}).get("review_selection_version"),{REVIEW_SELECTION_VERSION},"unknown"),"settings":operations_budget.settings(cfg),"autonomy":policy_settings,
              "inventory":counts(report.get("inventory")),"review":counts((report.get("review") or {}).get("counts")),
              "scoring_activity":counts(report.get("scoring_activity")),"latest_stages":stages(report.get("stages")),
              "latest_shadow":counts(shadow.get("metrics")),

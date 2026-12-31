@@ -26,16 +26,22 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
         r=discover(cfg,conn,stop_requested=stop_requested,progress=progress)
         return {"actual":int(bool(r["attempted"])),"errors":r["errors"],
                 "attempted":r["attempted"],"succeeded":r["succeeded"],"new":r["new"],"filtered":r["filtered"],
-                "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"]}
+                "existing":r["existing"],"elapsed_seconds":r["elapsed_seconds"],
+                "source_schedule":r["source_schedule"],"no_work_reason":r.get("no_work_reason")}
     def verification(n):
         from applypilot.listing_verification import process
         return process(conn,cfg,n,stop_requested=stop_requested,progress=progress)
     def enrichment(n):
         triage(conn,cfg=cfg)
-        return enrich(conn,n,stop_requested=stop_requested,progress=progress)
+        r=enrich(conn,n,stop_requested=stop_requested,progress=progress,cfg=cfg)
+        if not r.get("attempted"):
+            r["no_work_reason"]=("stopped_before_work" if stop_requested() else
+                "enrichment_retry_or_provider_hold" if any(r.get(k) for k in ("retry_deferred","provider_paused","provider_disabled")) else
+                "no_supported_description_routes" if r.get("manual_only") else "no_enrichment_ready_jobs")
+        return r
     def scoring(n):
         r=run_scoring(limit=n,stop_requested=stop_requested,progress=progress)
-        return {**r,"actual":r["scored"]+r["errors"]}
+        return {**r,"actual":r["scored"]+r["errors"],"no_work_reason":("stopped_before_work" if stop_requested() else "scoring_retry_deferred" if r.get("retry_deferred") else "no_score_ready_jobs") if not (r["scored"]+r["errors"]) else None}
     def materials(n):
         review.initialize(conn)
         ledger.initialize(conn)
@@ -49,7 +55,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
             return bool(row and row["decision"]=="approve")
         r=run_materials(opts["min_score"],n,conn,job_filter=allowed,
                         manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress,creative=True)
-        return {**r,"actual":r["approved"]+r["errors"]+r["failed"]}
+        return {**r,"actual":r["approved"]+r["errors"]+r["failed"],"no_work_reason":"no_approved_material_work" if not (r["approved"]+r["errors"]+r["failed"]) else None}
     return {"verification_jobs":verification,"discovery_runs":discovery,"enrichment_jobs":enrichment,"scoring_jobs":scoring,"material_jobs":materials}
 
 

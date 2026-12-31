@@ -94,7 +94,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     conn.commit()
     result=[]
     counts={"eligible":0,"inspection":0,"manual":0,"materials_needed":0,
-            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"documents_review":0,"ready_to_apply":0}
+            "answer_approval_needed":0,"route_approval_needed":0,"held":0,"dismissed":0,"deferred":0,"match_review":0,"professional_fit_review":0,"documents_review":0,"ready_to_apply":0}
     requests=dict(conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_rescore_requests"))
     model=preferences.load(conn)
     from applypilot.discovery.quality import signals,datetime_key
@@ -109,9 +109,18 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     from applypilot import autonomy
     autonomy_opts=autonomy.load_settings(cfg)
     autonomy_context=autonomy.current_context(conn)
-    # Only reorder jobs already eligible under existing hard gates and fit threshold.
-    ranked=[(job,preferences.rank(job,model),lifecycle.freshness(job,opts=life_opts)) for job in eligible_jobs(conn,min_score,manual_approval=lambda job:approved(conn,job))]
-    ranked.sort(key=lambda pair: (-(pair[1]["priority"]+pair[2]["adjustment"]),-datetime_key(pair[2]["posted_at"] or pair[0].get("discovered_at"))))
+    from applypilot.purpose import professional_fit,review_candidate,REVIEW_SELECTION_VERSION
+    # Manual review can use validated professional fit; materials/guarded application
+    # retain their independent approval and eligibility checks.
+    ranked=[(job,preferences.rank(job,model),lifecycle.freshness(job,opts=life_opts)) for job in eligible_jobs(
+        conn,min_score,manual_approval=lambda job:approved(conn,job),
+        review_candidate=lambda job:review_candidate(job,min_score,policy,autonomy_context))]
+    def review_rank(pair):
+        job,preference,fresh=pair
+        fit=professional_fit(job,policy,autonomy_context)
+        base=max(preference["priority"],fit["basis_points"]/100+preference["adjustment"]) if fit else preference["priority"]
+        return (-(base+fresh["adjustment"]),-datetime_key(fresh["posted_at"] or job.get("discovered_at")))
+    ranked.sort(key=review_rank)
     for job,preference,fresh in ranked:
         counts["eligible"]+=1
         if ledger.find_conflict(conn,job):
@@ -152,7 +161,10 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
             except Exception:
                 state,reason="manual","Verification requires manual review"
         counts[state]+=1
-        from applypilot.purpose import professional_fit
+        fit=professional_fit(job,policy,autonomy_context)
+        if state=="match_review" and (job.get("fit_score") or 0)<min_score and fit and fit["basis_points"]>=100*min_score:
+            counts["professional_fit_review"]+=1
+            reason="Strong professional fit; review compensation and eligibility before approving preparation."
         guarded_ready=False
         if state=="ready_to_apply" and answers:
             try:
@@ -163,7 +175,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
         result.append({"url":job["url"],"application_url":job.get("application_url"),
                            "title":job.get("title"),"site":job.get("site"),"company":job.get("company"),
                            "score":job.get("fit_score"),"location":job.get("location"),
-                           "professional_fit":professional_fit(job,policy,autonomy_context),
+                           "professional_fit":fit, "review_selection_version":REVIEW_SELECTION_VERSION,
                            "assessment_summary":str(job.get("score_reasoning") or "")[:1800],
                            "guarded_ready":guarded_ready,
                            "autonomy":autonomy.safe_evaluate(conn,job,autonomy_opts,policy,autonomy_context),
@@ -226,7 +238,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     init_registry(conn)
     opts=settings(cfg)
     tracked=dice_details.tracking(conn,min_score,"dice" in available_boards(cfg),opts["enrichment_jobs"]>0,opts["scoring_jobs"]>0)
-    return {"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"automatic_duplicates":auto_rows[:500],"automatic_duplicate_count":len(auto_rows),"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
+    return {"review_selection_version":REVIEW_SELECTION_VERSION,"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"automatic_duplicates":auto_rows[:500],"automatic_duplicate_count":len(auto_rows),"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
             "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
 

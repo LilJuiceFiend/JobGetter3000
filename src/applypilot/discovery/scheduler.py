@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requested=lambda:False,progress=lambda:None):
     opts = cfg.get("jobgetter", {})
     registry.seed(conn, cfg)
+    registry.shorten_success_cooldowns(conn)
     from applypilot.discovery.expansion import authorized
     approved = opts.get("approved_ats", [])
     disabled = set(opts.get("disabled_ats") or [])
@@ -45,8 +46,24 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
     policy = load_policy()
     from applypilot.adaptive_feedback import snapshot,query_plan
     feedback=snapshot(conn)
+    from applypilot.discovery.quality import targeted_queries
+    search_cfg=targeted_queries(cfg)
     broad = registry.due(conn, len(board_names), now=started, board_names=board_names)
     employers = registry.due(conn, max_employers, approved, started, disabled=disabled, authorized=authorized(cfg)) if opts.get("direct_feeds", True) else []
+    # Use exactly the same authority filters for due and waiting sources.
+    all_sources = registry.due(conn, len(board_names), now=started, board_names=board_names, include_waiting=True)
+    if opts.get("direct_feeds", True) and max_employers:
+        all_sources += registry.due(conn, 1000000, approved, started, disabled=disabled,
+                                    authorized=authorized(cfg), include_waiting=True)
+    def schedule(now):
+        from math import ceil
+        waits = [max(r["next_due"], r["pause_until"]) for r in all_sources]
+        return {"enabled_sources":len(all_sources),
+                "due_sources":sum(t<=now for t in waits),
+                "provider_paused":sum(r["pause_until"]>now for r in all_sources),
+                "cooldown_sources":sum(r["pause_until"]<=now<r["next_due"] for r in all_sources),
+                "next_due_seconds":max(0,ceil(min(waits)-now)) if waits else 0}
+    report["source_schedule"] = schedule(started)
     # Alternate broad boards with employers. Every source has independent
     # persistence and a request cap; no repeated retry loops.
     tasks = []
@@ -70,7 +87,7 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
             status = "ok"
             retry_after = 0
             try:
-                board_cfg,board_attempt=query_plan(cfg,feedback,source["attempts"]+1) if is_board else (cfg,source["attempts"]+1)
+                board_cfg,board_attempt=query_plan(search_cfg,feedback,source["attempts"]+1) if is_board else (cfg,source["attempts"]+1)
                 if is_board and provider in JOBSPY:
                     from applypilot.discovery.jobspy import run_discovery
                     subset = dict(board_cfg)
@@ -139,6 +156,14 @@ def discover(cfg, conn, client=None, sleep=time.sleep, clock=time.time,stop_requ
             "SELECT COUNT(*) FROM discovery_sources WHERE provider NOT IN (" +
             ",".join("?" for _ in registry.CATALOG) + ")", tuple(registry.CATALOG)
         ).fetchone()[0]
+        if not report["attempted"]:
+            info=report["source_schedule"]
+            report["no_work_reason"] = ("stopped_before_work" if stop_requested() else
+                "discovery_time_budget" if clock()-started>=max_seconds else
+                "no_enabled_sources" if not info["enabled_sources"] else
+                "source_claim_lost" if tasks else
+                "providers_paused" if info["provider_paused"]==info["enabled_sources"] else
+                "sources_in_cooldown")
         report["eligible_boards"] = sorted(board_names)
         conn.execute("UPDATE discovery_runs SET ended=?,report=? WHERE id=?",
                      (clock(), json.dumps(report), run_id))

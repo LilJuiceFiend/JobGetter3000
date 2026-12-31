@@ -7,7 +7,7 @@ import time
 import httpx
 
 from applypilot.apply.safe_routes import route_for,current_posting
-from applypilot.jobgetter_policy import load_policy
+from applypilot.jobgetter_policy import load_policy, assess
 from applypilot.jobgetter_triage import ACTIVE_SQL
 from applypilot.operations_budget import stamp
 from applypilot.materials import posting_hash
@@ -67,6 +67,7 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     cfg=(load_search_config() or {}) if cfg is None else cfg
     opts=cfg.get("jobgetter",{})
     cfg_policy=load_policy()
+    from applypilot.discovery.quality import signals, datetime_key
     from applypilot.discovery.quality import rank_pending
     conn.execute('''CREATE TABLE IF NOT EXISTS jobgetter_enrichment_retry (
         job_url TEXT PRIMARY KEY, posting_sha256 TEXT NOT NULL, failures INTEGER NOT NULL,
@@ -90,12 +91,18 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
     blocked=set(opts.get("disabled_ats") or [])
     if opts.get("direct_feeds",True) is False:
         blocked.update(("greenhouse","lever","lever_eu"))
+    auto_dice=0
     own=client is None
     client=client or httpx.Client(timeout=15,follow_redirects=False,trust_env=False)
     try:
         from applypilot.preferences import load as load_feedback
         from applypilot.adaptive_feedback import not_dismissed
-        for row in rank_pending(not_dismissed([dict(r) for r in rows],conn),cfg,cfg_policy,load_feedback(conn)):
+        ranked=rank_pending(not_dismissed([dict(r) for r in rows],conn),cfg,cfg_policy,load_feedback(conn))
+        # No historical sweep: auto-recover only new unscored exact Dice URLs
+        # with configured technical evidence; the existing enrichment budget pays.
+        from applypilot import investigation as inv, duplicates
+        suppressed=duplicates.automatic_groups(conn) if job_urls is None and "dice" in available_boards(cfg) else {}
+        for row in ranked:
             if stop_requested():
                 break
             job=dict(row)
@@ -104,10 +111,18 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
             if stats["attempted"]>=limit:
                 break
             provider, _ = recovery_route(job)
-            if job_urls is not None:
+            automatic = (job_urls is None and provider=="dice" and "dice" in available_boards(cfg) and auto_dice<3
+                         and 0<=time.time()-datetime_key(job.get("discovered_at"))<86400
+                         and assess(job,cfg_policy)["state"]!="reject"
+                         and any(signals(job,cfg,cfg_policy)[k] for k in ("title_hits","description_hits")))
+            if automatic:
+                # Never overwrite an existing request (including failed/superseded).
+                dice_details.initialize(conn)
+                automatic=not conn.execute("SELECT 1 FROM jobgetter_dice_detail_requests WHERE job_url=?",(job["url"],)).fetchone()
+            if job_urls is not None or automatic:
                 # Recheck selection protections before any provider traffic.
                 from applypilot import investigation as inv, duplicates
-                if (inv.active_reason(conn,job,duplicates.automatic_groups(conn))
+                if (inv.active_reason(conn,job,suppressed if automatic else duplicates.automatic_groups(conn))
                     or job.get("cover_letter_path")
                     or conn.execute("SELECT 1 FROM jobgetter_materials WHERE job_url=?",(job["url"],)).fetchone()
                     or conn.execute("SELECT 1 FROM jobgetter_review_decisions WHERE job_url=?",(job["url"],)).fetchone()):
@@ -126,6 +141,8 @@ def enrich(conn,limit,client=None,sleep=time.sleep,stop_requested=lambda:False,p
                     if not dice_details.eligible(conn,job):
                         continue
                     dice_details.request(conn,job["url"],posting_hash(job))
+                    if automatic:
+                        auto_dice+=1
                     result=dice_details.process(conn,1,stop_requested=stop_requested,progress=progress,
                                                 sleep=sleep,job_urls={job["url"]})
                     for key,value in result.items():
