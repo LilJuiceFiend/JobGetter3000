@@ -177,6 +177,8 @@ def run(conn=None,cfg=None,directory=None,stages=None,material_root=None,answer_
                 report["operation_kind"]=operation_kind
             path=review.write_reports(directory/"reports",report)
             budget.finish_run(conn,ident,state,report)
+            from applypilot.diagnostics import record
+            record("operation",kind=operation_kind or "daily",state=state,detail=results,root=directory/"diagnostics")
             return report,path
         except BaseException:
             conn.rollback()

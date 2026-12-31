@@ -107,9 +107,13 @@ class Controller:
                     result=work()
                     with self.lock:
                         self.result=result
+                    from applypilot.diagnostics import record
+                    record("controller",kind=kind,state=result.get("status") if isinstance(result,dict) else "complete")
                 except Exception as exc:
                     with self.lock:
                         self.result={"status":"review_required","reason":type(exc).__name__}
+                    from applypilot.diagnostics import record
+                    record("controller",kind=kind,state="review_required")
                 finally:
                     # Private review contents are only in memory while awaiting confirmation.
                     with self.lock:
@@ -231,6 +235,8 @@ class Controller:
                 conn=init_db()
                 try:
                     result=action(conn)
+                    from applypilot.diagnostics import record
+                    record("decision",kind=kind,state=result.get("status") if isinstance(result,dict) else "saved")
                     if isinstance(result,dict) and result.get("prepare_approved") is True:
                         self.pending_prepare=True
                     if self.kind=="continuous":

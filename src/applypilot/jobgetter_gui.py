@@ -105,6 +105,12 @@ def create_app(token,port,controller=None):
     def status():
         return ctl.status()
 
+    @app.get("/api/diagnostic-bundle")
+    def diagnostic_bundle():
+        from applypilot.diagnostics import bundle
+        data=bundle(ctl.status().get("snapshot"),load_search_config() or {})
+        return Response(data,media_type="application/zip",headers={"Content-Disposition":'attachment; filename="jobgetter-diagnostics.zip"'})
+
     @app.post("/api/refresh")
     def refresh(body:dict):
         ctl.start("refresh",ctl.refresh,refresh=False)
@@ -277,6 +283,17 @@ def create_app(token,port,controller=None):
                 duplicates.mark(conn,body["url"],body["target"],body.get("posting_hash"),body.get("target_hash"))
             return {"status":"duplicate_restored" if body.get("restore") else "duplicate_linked"}
         return ctl.short_action("duplicate",action) or {"status":"started"}
+
+    @app.post("/api/review-choice")
+    def review_choice(body:dict):
+        from applypilot import purpose
+        from applypilot.jobgetter_policy import load_policy
+        if (set(body)!={"url","posting_hash","choice"} or not isinstance(body["url"],str)
+                or not isinstance(body["posting_hash"],str) or len(body["posting_hash"])!=64
+                or body["choice"] not in ("yes","later")):
+            raise ValueError("Invalid review choice")
+        return ctl.short_action("decision",lambda conn:purpose.choice(conn,body["url"],body["posting_hash"],
+            body["choice"],budget.settings()["min_score"],load_policy())) or {"status":"started"}
 
     @app.post("/api/decision")
     def decision(body:dict):
