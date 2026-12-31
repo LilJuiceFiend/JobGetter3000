@@ -166,7 +166,23 @@ def seed(conn, cfg, seed_file=None):
     return added
 
 
-def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=(), authorized=()):
+# Search endpoints rotate bounded configured queries, unlike whole public feeds.
+SEARCH_BOARDS = {p for p, (method, _) in CATALOG.items()
+                 if method in ("official_mcp", "jobspy_opt_in", "key_required")}
+SEARCH_INTERVAL = 1800
+
+
+def shorten_success_cooldowns(conn):
+    """Upgrade old successful search schedules, never reset failures or pauses."""
+    slots = ",".join("?" for _ in SEARCH_BOARDS)
+    conn.execute(f"""UPDATE discovery_sources SET next_due=last_success+?
+        WHERE provider IN ({slots}) AND last_status='ok' AND failures=0
+        AND last_success>=last_attempt AND next_due>last_success+?""",
+        (SEARCH_INTERVAL, *sorted(SEARCH_BOARDS), SEARCH_INTERVAL))
+    conn.commit()
+
+
+def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=(), authorized=(), include_waiting=False):
     now = time.time() if now is None else now
     allowed = set(AUTO) | (set(approved) & OPTIONAL) if board_names is None else set(board_names)
     authorized=set(authorized)
@@ -179,13 +195,13 @@ def due(conn, limit, approved=(), now=None, *, board_names=None, disabled=(), au
     # Oldest overdue boards win within a capped interval; relevance is a bonus,
     # not a permanent starvation mechanism. New boards get one initial chance.
     rows = [dict(row) for row in conn.execute(f"""
-        SELECT * FROM discovery_sources s WHERE provider IN ({slots})
-        AND mode NOT IN ('recognition_only','manual_import','permission_required','disabled') AND next_due <= ?
-        AND NOT EXISTS (SELECT 1 FROM discovery_provider_pause p
-                        WHERE p.provider=s.provider AND p.until>?)
+        SELECT s.*, COALESCE((SELECT p.until FROM discovery_provider_pause p WHERE p.provider=s.provider),0) AS pause_until FROM discovery_sources s WHERE provider IN ({slots})
+        AND mode NOT IN ('recognition_only','manual_import','permission_required','disabled')
+        AND (? OR (next_due <= ? AND NOT EXISTS (SELECT 1 FROM discovery_provider_pause p
+                        WHERE p.provider=s.provider AND p.until>?)))
         ORDER BY (CASE WHEN last_attempt IS NULL THEN ? ELSE next_due END
                   - MIN(relevance,1.0)*21600), provider, token
-    """, (*sorted(allowed), now, now, now-86400))]
+    """, (*sorted(allowed), int(include_waiting), now, now, now-86400))]
     if board_names is None:
         allowed_global=set(AUTO)|(set(approved)&OPTIONAL)
         rows=[r for r in rows if r["provider"] in allowed_global or (r["provider"],r["token"]) in authorized]
@@ -221,7 +237,7 @@ def finish(conn, provider, token, status, *, new=0, seen=0, now=None, retry_afte
                        (provider, token)).fetchone()
     if status == "ok":
         relevance = 0.7 * row[1] + 0.3 * min(1, new/5)
-        interval = 86400 if provider in CATALOG or relevance >= 0.2 else 3*86400
+        interval = SEARCH_INTERVAL if provider in SEARCH_BOARDS else 86400 if provider in CATALOG or relevance >= 0.2 else 3*86400
         conn.execute("""UPDATE discovery_sources SET last_success=?,next_due=?,failures=0,last_status=?,
             new_total=new_total+?,seen_total=seen_total+?,relevance=? WHERE provider=? AND token=?""",
             (now, now+interval, status, new, seen, relevance, provider, token))

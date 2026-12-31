@@ -74,7 +74,10 @@ def run(stop_requested,wait,notify,progress,update=lambda _:None,
             actual=result.get("actual",0)
             totals[k]+=actual
             state=result.get("state")
-            if state in ("failed","partial"):
+            # Discovery source failures already have durable per-source backoff.
+            # Do not delay healthy independent sources because one provider failed.
+            if state=="failed" or (state=="partial" and not
+                                   (k=="discovery_runs" and result.get("attempted",0)>0)):
                 next_due[k]=clock()+ERROR
                 cooling.add(k)
             else:

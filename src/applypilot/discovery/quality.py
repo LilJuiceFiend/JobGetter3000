@@ -8,17 +8,35 @@ from applypilot.jobgetter_triage import ACTIVE_SQL
 GENERIC={"software","engineer","developer","senior","junior","mid","level","application","backend","full","stack","remote","lead","staff","principal","programmer","and","the","web"}
 TOKEN=re.compile(r"c#|\.net\b|asp\.net\b|[a-z][a-z0-9+#.]{1,30}",re.I)
 
+def technical_tokens(value):
+    tokens=set(TOKEN.findall(str(value or "").lower()))
+    if tokens & {"dotnet", ".net", "asp.net"}:
+        tokens.add(".net")
+    if tokens & {"csharp", "c#"} or re.search(r"\bc[ -]sharp\b",str(value or ""),re.I):
+        tokens.add("c#")
+    return tokens
+
+
+def targeted_queries(cfg):
+    """Prioritize explicit configured stack terms; retain every query and rotation."""
+    queries=cfg.get("queries") or []
+    stack={".net","c#","asp.net","blazor","azure","sql","typescript","react","angular",
+           "java","python","golang","rust","kotlin","swift","node.js"}
+    return {**cfg,"queries":sorted(queries,key=lambda q:
+        not bool(technical_tokens(q.get("query","")) & stack))}
+
+
 def terms(cfg):
     tokens=set()
     for q in cfg.get("queries",[]) or []:
         if isinstance(q,dict):
-            tokens.update(TOKEN.findall(str(q.get("query","")).lower()))
+            tokens.update(technical_tokens(q.get("query","")))
     return tokens-GENERIC
 
 def signals(job,cfg,policy,now=None,lifecycle_opts=None):
     now=now or datetime.now(timezone.utc)
-    title=set(TOKEN.findall(str(job.get("title") or "").lower()))
-    body=set(TOKEN.findall(str(job.get("full_description") or job.get("description") or "").lower()))
+    title=technical_tokens(job.get("title"))
+    body=technical_tokens(job.get("full_description") or job.get("description"))
     wanted=cfg if isinstance(cfg,set) else terms(cfg)
     title_hits=sorted(wanted&title)
     body_hits=sorted((wanted&body)-set(title_hits))
