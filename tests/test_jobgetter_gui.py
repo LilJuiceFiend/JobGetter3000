@@ -109,7 +109,7 @@ def test_browser_dashboard_controls():
     if os.getenv("JOBGETTER_BROWSER_TEST")!="1":
         pytest.skip("Chromium optional outside CI")
     import uvicorn
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright,expect
     ctl=FakeController()
     sock=socket.socket()
     sock.bind(("127.0.0.1",0))
@@ -129,11 +129,19 @@ def test_browser_dashboard_controls():
             try:
                 page=browser.new_page()
                 page.goto(f"http://127.0.0.1:{port}/#session={TOKEN}")
+                expect(page.locator("#purpose-status")).to_contain_text("0 matches to review")
+                assert page.locator("#queue").is_visible()
+                assert page.locator("#overview").is_hidden()
+                assert page.locator("button[data-page=overview]").is_hidden()
+                assert "#session" not in page.url
+                page.get_by_role("button",name="Needs attention").click()
+                page.locator("#attention-jobs").get_by_role("heading",name="<script>not executable</script>").wait_for()
+                page.get_by_text("Advanced engineering",exact=True).click()
+                page.get_by_role("button",name="Pipeline diagnostics",exact=True).click()
                 page.get_by_text("Known postings",exact=True).wait_for()
                 assert page.locator(".metric strong").first.inner_text()=="42"
-                assert "#session" not in page.url
-                page.get_by_role("button",name="Job review").click()
-                page.get_by_role("heading",name="<script>not executable</script>").wait_for()
+                page.get_by_role("button",name="Full job inventory",exact=True).click()
+                page.locator("#jobs").get_by_role("heading",name="<script>not executable</script>").wait_for()
                 page.get_by_role("button",name="Inspect form").click()
                 for _ in range(20):
                     if ctl.actions: break
@@ -151,7 +159,7 @@ def test_browser_dashboard_controls():
                 ctl.data["review"]=None
                 ctl.start=lambda kind,work:ctl.actions.append((kind,))
                 ctl.data.update(busy=True,kind="continuous")
-                page.get_by_role("button",name="Shadow trials").click()
+                page.get_by_role("button",name="Shadow trials & calibration",exact=True).click()
                 page.get_by_text("Another operation is running (continuous).",exact=False).wait_for()
                 assert page.get_by_role("button",name="Run local shadow trial").is_disabled()
                 page.get_by_role("button",name="Stop current operation safely").click()
@@ -210,7 +218,7 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
     if os.getenv("JOBGETTER_BROWSER_TEST")!="1":
         pytest.skip("Chromium optional outside CI")
     import uvicorn
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright,expect
     from applypilot import config,database,operations,gui_controller,jobgetter_policy
     from applypilot.materials import run_materials
     from applypilot.materials_claims import snapshot
@@ -238,7 +246,29 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
     insert(conn,{"url":"https://example.invalid/job/excerpt","title":"Incomplete role","description":"Only a source excerpt"})
     snapshot(root,txt,pdf)
     assert run_materials(8,20,conn,root,make_pdf)["approved"]==2
+    # Fresh, unprepared matches exercise the simplified review, independent of
+    # the existing prepared/manual jobs covered by the original test.
+    decisions={
+        "yes":("https://example.invalid/job/yes","C# Backend Engineer"),
+        "no":("https://example.invalid/job/no","COBOL Platform Engineer"),
+        "later":("https://example.invalid/job/later","SQL Database Engineer"),
+    }
+    for key,(candidate_url,title) in decisions.items():
+        insert(conn,{**POST,"url":candidate_url,"application_url":None,
+                     "title":title,"fit_score":8,"salary":"$125000/year"})
     database.close_connection()
+    from applypilot import operations_review
+    prepared=[]
+    def fixture_prepare(**kwargs):
+        # Exercise the actual worker dispatch and local material path, without
+        # calling any discovery, scoring, model or employer service.
+        assert kwargs["materials_only"] and not kwargs["scoring_only"] and not kwargs["discovery_only"]
+        db=database.init_db()
+        stats=run_materials(8,20,db,root,make_pdf,
+                            job_filter=lambda job:operations_review.approved(db,job))
+        prepared.append(stats["approved"])
+        return {"state":"complete","run_id":"fixture-preparation"},None
+    monkeypatch.setattr(operations,"run",fixture_prepare)
     ctl=Controller()
     ctl.refresh()
     database.close_connection()
@@ -264,8 +294,13 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 # Abort all non-local requests, including accidental navigation.
                 page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(f"http://127.0.0.1:{port}/") else route.abort())
                 page.goto(f"http://127.0.0.1:{port}/#session={TOKEN}")
+                expect(page.locator("#purpose-status")).to_contain_text("3 matches to review")
+                assert page.locator("#queue").is_visible()
+                assert page.locator("#overview").is_hidden()
+                page.get_by_text("Advanced engineering",exact=True).click()
+                page.get_by_role("button",name="Pipeline diagnostics",exact=True).click()
                 page.get_by_text("Known postings",exact=True).wait_for()
-                page.get_by_role("button",name="Job review").click()
+                page.get_by_role("button",name="Full job inventory",exact=True).click()
                 cards=page.locator("#jobs article.job")
                 cards.first.get_by_role("heading",name="DevOps Engineer").wait_for()
                 target=cards.filter(has_text="C# API Developer")
@@ -302,6 +337,47 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
                 page.get_by_role("button",name="Employment analytics",exact=True).click()
                 page.locator("#analytics-metrics").get_by_text("Applications",exact=True).wait_for()
                 assert page.locator("#analytics-metrics .metric").first.get_by_text("2",exact=True).is_visible()
+
+                # Review the new matches through the primary workflow. Check the
+                # actual request payloads and persisted transitions, not just labels.
+                page.get_by_role("button",name="Job review").click()
+                matches=page.locator("#purpose-jobs article.job")
+                def candidate(key):
+                    return matches.filter(has=page.get_by_role("heading",name=decisions[key][1],exact=True))
+                expect(matches).to_have_count(3)
+                requests=[]
+                page.on("request",lambda req:requests.append(req.url) if req.method=="POST" else None)
+                with page.expect_request(lambda req:req.url.endswith("/api/review-choice")) as info:
+                    candidate("later").get_by_role("button",name="Later",exact=True).click()
+                assert info.value.post_data_json["choice"]=="later"
+                assert info.value.post_data_json["url"]==decisions["later"][0]
+                candidate("later").wait_for(state="detached",timeout=15000)
+                candidate("no").get_by_role("button",name="No",exact=True).click()
+                expect(page.locator("#feedback-rating")).to_be_hidden()
+                expect(page.locator("#save-feedback")).to_be_hidden()
+                page.get_by_label("Wrong technology stack",exact=True).check()
+                page.locator("#feedback-note").fill("Not my stack")
+                with page.expect_request(lambda req:req.url.endswith("/api/match-feedback")) as info:
+                    page.get_by_role("button",name="Reject with feedback",exact=True).click()
+                payload=info.value.post_data_json
+                assert payload["reject"] is True and payload["rating"]=="poor"
+                assert payload["reasons"]==["stack"] and payload["note"]=="Not my stack"
+                candidate("no").wait_for(state="detached",timeout=15000)
+                with page.expect_request(lambda req:req.url.endswith("/api/review-choice")) as info:
+                    candidate("yes").get_by_role("button",name="Yes, apply",exact=True).click()
+                assert info.value.post_data_json["choice"]=="yes"
+                assert info.value.post_data_json["url"]==decisions["yes"][0]
+                candidate("yes").wait_for(state="detached",timeout=15000)
+                expect(page.locator("#continuous-start")).to_be_enabled(timeout=15000)
+                page.get_by_role("button",name="Needs attention").click()
+                approved=page.locator("#attention-jobs article.job").filter(has_text=decisions["yes"][1])
+                approved.get_by_role("button",name="Review documents",exact=True).wait_for(timeout=15000)
+                assert prepared==[1]
+                assert not any(url.endswith(("/api/application","/api/confirm","/api/manual")) for url in requests)
+                page.get_by_role("button",name="Full job inventory",exact=True).click()
+                page.locator("#show-deferred").check()
+                page.get_by_text(decisions["later"][1]+" · defer",exact=False).wait_for()
+                page.get_by_text(decisions["no"][1]+" · dismiss",exact=False).wait_for()
                 assert not errors
             finally:
                 browser.close()
@@ -315,12 +391,26 @@ def test_integrated_browser_review_manual_handoff_and_restart(tmp_path,monkeypat
     fresh.refresh()
     data=fresh.status()["snapshot"]
     assert data["report"]["applications"]["counts"]=={"manual_applied":2}
-    assert data["report"]["review"]["preference_count"]==1
+    assert data["report"]["review"]["preference_count"]==2
     assert not any(j["url"]==url for j in data["report"]["review"]["jobs"])
     conn=database.get_connection()
     row=conn.execute("SELECT fit_score,verification_confidence FROM jobs WHERE url=?",(url,)).fetchone()
     assert tuple(row)==(8,"user_attestation")
     assert conn.execute("SELECT COUNT(*) FROM jobgetter_application_attempts").fetchone()[0]==2
+    from applypilot.operations_budget import day
+    from datetime import date,timedelta
+    from applypilot.materials import posting_hash
+    from applypilot.apply.workflow import job_for
+    expected={"yes":("approve",None),"no":("dismiss",None),
+              "later":("defer",(date.fromisoformat(day())+timedelta(days=1)).isoformat())}
+    for key,(candidate_url,_) in decisions.items():
+        job=job_for(conn,candidate_url)
+        row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
+                         (candidate_url,posting_hash(job))).fetchone()
+        assert tuple(row)==expected[key]
+        assert job["fit_score"]==8 and not job["applied_at"]
+    assert tuple(conn.execute("SELECT rating,note FROM jobgetter_match_feedback WHERE job_url=?",
+                              (decisions["no"][0],)).fetchone())==("poor","Not my stack")
     excerpt_row=conn.execute("SELECT fit_score,full_description,applied_at FROM jobs WHERE url=?",("https://example.invalid/job/excerpt",)).fetchone()
     assert excerpt_row[0] is None and excerpt_row[1] is None and excerpt_row[2]
     assert not any(j["url"].endswith("/excerpt") for j in data["report"]["review"]["incomplete_sample"])
