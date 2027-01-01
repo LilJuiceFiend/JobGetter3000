@@ -31,7 +31,10 @@ def safe_display(value):
 
 
 def job_for(conn, url):
-    rows=conn.execute("SELECT * FROM jobs WHERE url=? OR application_url=? LIMIT 2",(url,url)).fetchall()
+    exact=conn.execute("SELECT * FROM jobs WHERE url=?",(url,)).fetchone()
+    if exact:
+        return dict(exact)
+    rows=conn.execute("SELECT * FROM jobs WHERE application_url=? LIMIT 2",(url,)).fetchall()
     if len(rows)!=1:
         raise ValueError("Expected exactly one matching job; use its exact stored URL")
     return dict(rows[0])
@@ -51,9 +54,9 @@ def verify_eligibility(conn, job, material_root, answer_data, min_score=8):
     conflict=ledger.find_conflict(conn,job)
     if conflict:
         raise ValueError(conflict)
-    from applypilot.duplicates import automatic_groups
-    if job["url"] in automatic_groups(conn):
-        raise ValueError("Exact company, role and pay duplicate suppressed")
+    from applypilot import duplicates
+    if duplicates.blocked(conn,job):
+        raise ValueError("Duplicate identity suppressed or candidate decision recorded")
     route=approved_route(job,answer_data["approved_routes"])
     bundle=latest_valid(conn,material_root,job)
     if not bundle:

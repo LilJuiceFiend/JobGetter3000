@@ -87,8 +87,9 @@ def observe(conn, url, posted=None, *, verified=False, now=None):
         posted = old
     conn.execute("UPDATE jobs SET posted_at=?,last_seen_at=? WHERE url=?", (posted,stamp,url))
     if verified:
-        from applypilot.availability import closed
-        if not closed(conn,{"url":url}):
+        from applypilot.duplicate_matcher import table_exists
+        if not (table_exists(conn,"jobgetter_closed_postings") and
+                conn.execute("SELECT 1 FROM jobgetter_closed_postings WHERE job_url=?",(url,)).fetchone()):
             mark_active(conn,url,stamp)
 
 

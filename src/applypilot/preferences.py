@@ -62,15 +62,25 @@ def load(conn):
     exact={}
     terms=defaultdict(list)
     sources=defaultdict(list)
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
+    seen=set()
     for row in conn.execute("""SELECT j.*, f.posting_sha256 AS feedback_hash,
         f.rating AS feedback_rating,f.note AS feedback_note
-        FROM jobgetter_match_feedback f JOIN jobs j ON j.url=f.job_url"""):
+        FROM jobgetter_match_feedback f JOIN jobs j ON j.url=f.job_url
+        ORDER BY f.changed_at DESC,j.url"""):
         job=dict(row)
         rating=job["feedback_rating"]
         if rating not in RATINGS or posting_hash(job)!=job["feedback_hash"]:
             continue
         selected=reasons.get((job["url"],job["feedback_hash"]),[])
-        exact[job["url"]]={"rating":rating,"note":job["feedback_note"],"reasons":selected}
+        representative=identity.representative.get(job["url"],job["url"])
+        if representative in seen:
+            continue
+        seen.add(representative)
+        feedback={"rating":rating,"note":job["feedback_note"],"reasons":selected}
+        for member in identity.members.get(job["url"],{job["url"]}):
+            exact[member]=feedback
         # Salary/location/industry objections are not evidence against a technology or title.
         if rating in ("poor","irrelevant") and selected and not ROLE_REASONS.intersection(selected):
             continue

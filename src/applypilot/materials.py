@@ -202,7 +202,7 @@ def verify_bundle(root, job, bundle_id, approval=None):
     return {"bundle_id": bundle_id, "manifest": manifest, "paths": paths}
 
 
-def eligible_jobs(conn, min_score=8, manual_approval=None, *, review_candidate=None):
+def eligible_jobs(conn, min_score=8, manual_approval=None, *, review_candidate=None, include_resolved_for_counts=False):
     # Old prepared files are not approval. Re-evaluate state without discarding
     # legacy history; applied, in-progress, and duplicate jobs remain excluded.
     from applypilot.jobgetter_policy import assess, load_policy, identity_keys
@@ -211,11 +211,12 @@ def eligible_jobs(conn, min_score=8, manual_approval=None, *, review_candidate=N
     rows = [dict(row) for row in conn.execute("""SELECT * FROM jobs ORDER BY
         CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0 ELSE 1 END,
         fit_score DESC, discovered_at, url""")]
-    from applypilot.duplicates import automatic_groups
-    suppressed = automatic_groups(conn, rows)
+    from applypilot import duplicates
+    identity=duplicates.index(conn,rows)
+    suppressed=identity.suppressed()
     seen = set()
     for job in rows:
-        if job["url"] in suppressed:
+        if job["url"] in suppressed or (not include_resolved_for_counts and identity.blocked(job["url"])):
             continue
         if inactive(conn,job):
             continue
@@ -327,7 +328,8 @@ def run_materials(min_score=8, limit=20, conn=None, root=None, renderer=render, 
             conn.execute("BEGIN IMMEDIATE")
             current=conn.execute("SELECT * FROM jobs WHERE url=?",(job["url"],)).fetchone()
             from applypilot.availability import inactive
-            if not current or inactive(conn,dict(current)) or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
+            from applypilot import duplicates
+            if not current or duplicates.blocked(conn,dict(current)) or inactive(conn,dict(current)) or posting_hash(dict(current))!=posting_hash(job) or (job_filter and not job_filter(dict(current))):
                 conn.rollback()
                 stats["failed"]+=1
                 progress()

@@ -261,8 +261,9 @@ def evaluate(conn, job, opts, score_policy, context):
         reasons.append("Existing deterministic policy rejects posting")
     if ledger.find_conflict(conn, job):
         reasons.append("Existing application or duplicate identity")
-    decision = conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?", (job["url"], posting_hash(job))).fetchone()
-    if decision and (decision[0] == "dismiss" or (decision[0] == "defer" and decision[1] > day())):
+    from applypilot import duplicates
+    decision = duplicates.decision(conn,job)
+    if decision and decision[0] in ("dismiss","defer"):
         reasons.append("Candidate dismissed or deferred posting")
     if conn.execute("SELECT 1 FROM jobgetter_rescore_requests WHERE job_url=? AND posting_sha256=?", (job["url"], posting_hash(job))).fetchone():
         reasons.append("Reassessment requested; wait for replacement")
@@ -279,14 +280,16 @@ def evaluate(conn, job, opts, score_policy, context):
     # Do not treat an empty model gap list as proof of legal eligibility.
     if re.search(r"\b(?:security clearance|citizenship|citizen(?:s)? only|visa sponsorship|work authorization|licen[sc]ure|background check)\b", str(job.get("full_description") or ""), re.IGNORECASE):
         reasons.append("Mandatory/legal attestation requires review")
+    if job["url"] in duplicates.index(conn).suppressed():
+        reasons.append("Exact company, role and pay duplicate suppressed")
     if not reasons:
         from applypilot.duplicates import search, automatic_groups
         matches = search(conn, job["url"], limit=100)
-        auto = automatic_groups(conn) if any(x.get("automatic_duplicate") for x in matches) else {}
+        auto = automatic_groups(conn)
         if job["url"] in auto:
             reasons.append("Exact company, role and pay duplicate suppressed")
         elif any(x["similarity"] >= 55 and "Different requisition IDs on same employer ATS" not in x["warnings"]
-                 and not x.get("canonical_url") and auto.get(x["url"]) != job["url"] for x in matches):
+                 and not x.get("same_identity") for x in matches):
             reasons.append("Potential duplicate requires review")
     fresh = False
     try:

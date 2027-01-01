@@ -47,8 +47,8 @@ def eligible(conn,job):
         return False
     if availability.inactive(conn,job) or ledger.find_conflict(conn,job):
         return False
-    row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job))).fetchone()
-    return not (row and (row[0]=="dismiss" or (row[0]=="defer" and row[1] and row[1]>day())))
+    from applypilot import duplicates
+    return not duplicates.blocked(conn,job)
 
 def request(conn,url,expected):
     from applypilot.apply import workflow
@@ -227,23 +227,29 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
             WHERE r.job_url IS NULL AND j.site='dice' AND COALESCE(j.full_description,'')<>''
             AND j.fit_score IS NULL AND j.applied_at IS NULL ORDER BY j.detail_scraped_at DESC LIMIT ?""",
             (limit-len(rows),)).fetchall()
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
     for row in rows:
         job=dict(row)
         digest=posting_hash(job)
         status=job["request_status"]
-        decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],digest)).fetchone()
-        if job.get("applied_at"):
+        decision=identity.decision(job["url"])
+        if job.get("applied_at") or (decision and decision[0]=="applied"):
             label="Applied"
+        elif decision and decision[0]=="held":
+            label="Application held"
         elif availability.closed(conn,job):
             label="Posting closed"
         elif job.get("archived_at"):
             label="Archived; revalidate from review archive"
         elif decision and decision[0]=="dismiss":
             label="Rejected"
-        elif job.get("jobgetter_state") in ("reject","duplicate","protected"):
-            label="Excluded: "+job["jobgetter_state"]
         elif decision and decision[0]=="defer" and decision[1] and decision[1]>day():
             label="Deferred"
+        elif identity.representative.get(job["url"])!=job["url"]:
+            label="Linked duplicate; review retained listing"
+        elif job.get("jobgetter_state") in ("reject","duplicate","protected"):
+            label="Excluded: "+job["jobgetter_state"]
         elif job.get("full_description"):
             if job.get("fit_score") is not None:
                 label="Scored; eligible for review" if job["fit_score"]>=min_score else "Scored below review threshold"

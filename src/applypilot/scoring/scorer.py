@@ -146,7 +146,9 @@ def run_scoring(limit: int = 0, rescore: bool = False, stop_requested=lambda:Fal
 
     if enabled():
         from applypilot.scoring.retry import due
-        jobs=[dict(j) for j in jobs]
+        from applypilot import duplicates
+        identity=duplicates.index(conn)
+        jobs=[dict(j) for j in jobs if not identity.blocked(j["url"])]
         before=len(jobs)
         jobs=due(conn,jobs)
         deferred=before-len(jobs)

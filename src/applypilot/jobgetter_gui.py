@@ -685,6 +685,11 @@ def create_app(token,port,controller=None):
         result["autonomy"]=autonomy.safe_evaluate(conn,job,autonomy.load_settings(load_search_config()),load_policy(),autonomy.current_context(conn))
         from applypilot.discovery.quality import similar
         result["possible_duplicates"]=similar(conn,job)
+        from applypilot import duplicates
+        result["identity_disposition"]=duplicates.decision(conn,job)
+        result["shared_description"]=duplicates.shared_description(conn,job)
+        from applypilot import preferences
+        result["identity_feedback"]=preferences.load(conn)[0].get(job["url"])
         from applypilot.duplicate_matcher import employer
         result["company"],result["company_basis"]=employer(job)
         result["discovered_at"]=job.get("discovered_at")

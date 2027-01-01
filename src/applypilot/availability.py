@@ -1,17 +1,19 @@
 """Confirmed vacancy closures, independent of fit decisions and age archives."""
 from datetime import datetime,timezone
 import json
-from applypilot.duplicates import group_urls
+from applypilot import duplicates
 
 def initialize(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS jobgetter_closed_postings (
         job_url TEXT PRIMARY KEY, closed_at TEXT NOT NULL, posting_sha256 TEXT NOT NULL)""")
 
-def closed(conn,job):
+def closed(conn,job,identity=None):
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobgetter_closed_postings'").fetchone():
         return False
-    return any(conn.execute("SELECT 1 FROM jobgetter_closed_postings WHERE job_url=?",(url,)).fetchone()
-               for url in group_urls(conn,job["url"]))
+    if not conn.execute("SELECT 1 FROM jobgetter_closed_postings LIMIT 1").fetchone():
+        return False
+    identity=identity or duplicates.index(conn)
+    return identity.closed.get(job["url"],False)
 
 def inactive(conn,job):
     if closed(conn,job):
@@ -32,11 +34,14 @@ def set_closed(conn,url,expected,restore=False,*,evidence="Candidate confirmed p
         if not row or posting_hash(dict(row))!=expected:
             raise ValueError("Posting changed; review again")
         if restore:
-            conn.execute("DELETE FROM jobgetter_closed_postings WHERE job_url=?",(url,))
+            identity=duplicates.index(conn)
+            members=identity.members.get(url,{url})
+            conn.executemany("DELETE FROM jobgetter_closed_postings WHERE job_url=?",[(u,) for u in members])
             from applypilot.lifecycle import mark_active
-            mark_active(conn,url,datetime.now(timezone.utc).isoformat(),manual=True,seen=False)
-            # Triage will refresh the state, but make it available immediately.
-            conn.execute("UPDATE jobs SET jobgetter_state=NULL,jobgetter_reason=NULL WHERE url=? AND jobgetter_state='closed'",(url,))
+            for member in members:
+                if member==url or member in identity.jobs and identity.jobs[member].get("jobgetter_state")=="closed":
+                    mark_active(conn,member,datetime.now(timezone.utc).isoformat(),manual=True,seen=False)
+                    conn.execute("UPDATE jobs SET jobgetter_state=NULL,jobgetter_reason=NULL WHERE url=? AND jobgetter_state='closed'",(member,))
         else:
             conn.execute("INSERT OR IGNORE INTO jobgetter_closed_postings VALUES(?,?,?)",
                          (url,datetime.now(timezone.utc).isoformat(),expected))
