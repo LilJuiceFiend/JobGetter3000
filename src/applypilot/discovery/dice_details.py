@@ -47,8 +47,8 @@ def eligible(conn,job):
         return False
     if availability.inactive(conn,job) or ledger.find_conflict(conn,job):
         return False
-    row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],posting_hash(job))).fetchone()
-    return not (row and (row[0]=="dismiss" or (row[0]=="defer" and row[1] and row[1]>day())))
+    from applypilot import duplicates
+    return not duplicates.blocked(conn,job)
 
 def request(conn,url,expected):
     from applypilot.apply import workflow

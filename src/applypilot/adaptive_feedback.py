@@ -39,8 +39,10 @@ def save(conn,job,rating,note,expected,reasons=None,reject=False):
         if reject and (availability.closed(conn,job) or ledger.find_conflict(conn,job)):
             raise ValueError("Posting is closed or protected")
         if rating=="clear":
-            conn.execute("DELETE FROM jobgetter_match_feedback WHERE job_url=?",(job["url"],))
-            conn.execute("DELETE FROM jobgetter_feedback_reasons WHERE job_url=?",(job["url"],))
+            from applypilot import duplicates
+            members=duplicates.index(conn).members.get(job["url"],{job["url"]})
+            conn.executemany("DELETE FROM jobgetter_match_feedback WHERE job_url=?",[(u,) for u in members])
+            conn.executemany("DELETE FROM jobgetter_feedback_reasons WHERE job_url=?",[(u,) for u in members])
         else:
             conn.execute("""INSERT INTO jobgetter_match_feedback VALUES(?,?,?,?,?)
                 ON CONFLICT(job_url) DO UPDATE SET posting_sha256=excluded.posting_sha256,
@@ -66,12 +68,17 @@ def snapshot(conn,model=None):
     from applypilot import preferences
     model=preferences.load(conn) if model is None else model
     examples=[]
-    for row in conn.execute("""SELECT j.url,j.title,j.site,j.location,j.salary,j.description
-        FROM jobs j JOIN jobgetter_match_feedback f ON j.url=f.job_url ORDER BY f.changed_at DESC LIMIT 500"""):
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
+    seen=set()
+    for row in conn.execute("""SELECT j.*,f.posting_sha256 AS feedback_hash
+        FROM jobs j JOIN jobgetter_match_feedback f ON j.url=f.job_url ORDER BY f.changed_at DESC,j.url LIMIT 500"""):
         job=dict(row)
         feedback=model[0].get(job["url"])
-        if feedback:
-            examples.append({**job,**feedback,"terms":preferences.features(job)})
+        representative=identity.representative.get(job["url"],job["url"])
+        if feedback and representative not in seen and posting_hash(job)==job["feedback_hash"]:
+            seen.add(representative)
+            examples.append({**{k:job.get(k) for k in ("url","title","site","location","salary","description")},**feedback,"terms":preferences.features(job)})
     return {"model":model,"examples":examples}
 
 def relevant(data,jobs,limit=6):
@@ -114,8 +121,9 @@ def dismissed_hashes(conn):
     return {tuple(r) for r in conn.execute("SELECT job_url,posting_sha256 FROM jobgetter_review_decisions WHERE decision='dismiss'")}
 
 def not_dismissed(jobs,conn):
-    dismissed=dismissed_hashes(conn)
-    return [j for j in jobs if (j["url"],posting_hash(dict(j))) not in dismissed]
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
+    return [j for j in jobs if not identity.blocked(j["url"])]
 
 def summary(data,cfg):
     counts=Counter(r for e in data["examples"] for r in e.get("reasons",[]))

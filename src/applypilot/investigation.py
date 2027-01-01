@@ -93,7 +93,7 @@ def active_reason(conn, job, suppressed, links=None):
     links = duplicates.links(conn) if links is None else links
     if job["url"] in suppressed:
         return "automatic_duplicate"
-    if job["url"] in links or job.get("jobgetter_state") == "duplicate":
+    if job.get("jobgetter_state") == "duplicate":
         return "manual_or_stored_duplicate"
     if job.get("archived_at"):
         return "archived"
@@ -106,9 +106,8 @@ def active_reason(conn, job, suppressed, links=None):
     if ledger.find_conflict(conn, job):
         return "existing_application_identity"
     from applypilot.operations_budget import day
-    row = conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
-                       (job["url"], posting_hash(job))).fetchone()
-    if row and (row[0] == "dismiss" or (row[0] == "defer" and row[1] and row[1]>day())):
+    row = duplicates.decision(conn,job)
+    if row and row[0] in ("dismiss","defer"):
         return "dismissed_or_deferred"
     return None
 

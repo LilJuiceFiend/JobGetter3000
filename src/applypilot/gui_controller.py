@@ -251,6 +251,15 @@ class Controller:
                     raise
                 finally:
                     close_connection()
+            if kind=="duplicate" and not self.busy:
+                with budget.process_lock(operations.operation_root()/"operation.lock"):
+                    conn=init_db()
+                    try:
+                        result=action(conn)
+                        self.safe_checkpoint()
+                        return result
+                    finally:
+                        close_connection()
         def work():
             with budget.process_lock(operations.operation_root()/"operation.lock"):
                 return action(init_db())

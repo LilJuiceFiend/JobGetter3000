@@ -70,14 +70,16 @@ def check_job(conn, job):
     from applypilot.availability import inactive
     if inactive(conn,job) or job.get("jobgetter_state") in ("reject","duplicate","protected","closed") or job.get("applied_at") or job.get("apply_status") not in (None,"failed"):
         raise ValueError("Posting no longer eligible for reviewed submission")
-    from applypilot.duplicates import automatic_groups
-    if job["url"] in automatic_groups(conn):
-        raise ValueError("Exact company, role and pay duplicate suppressed")
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobgetter_review_decisions'").fetchone():
-        row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
-                         (job["url"],posting_hash(job))).fetchone()
-        if row and (row[0]=="dismiss" or (row[0]=="defer" and row[1] and row[1]>day())):
-            raise ValueError("Posting dismissed or deferred")
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
+    if job["url"] in identity.suppressed():
+        raise ValueError("Duplicate identity suppressed")
+    row=identity.decision(job["url"])
+    if identity.negative_reviews.get(job["url"]):
+        raise ValueError("Posting dismissed or deferred")
+    # The reservation's own held state is expected at the POST boundary.
+    if row and row[0]=="applied":
+        raise ValueError("Posting already applied")
 
 
 def limit(cfg=None):
@@ -143,8 +145,9 @@ def claim_post(conn, aid, token, inputs, route_key, *, today=None):
         if not keys or keys!=owned:
             raise ValueError("Application identity changed before POST")
         from applypilot.duplicate_matcher import exact_metadata
+        identity=duplicates.index(conn)
         for applied in conn.execute("SELECT * FROM jobs WHERE applied_at IS NOT NULL OR apply_status IN ('applied','in_progress','submitted','uncertain')"):
-            if keys & duplicates.keys(conn,dict(applied)) or exact_metadata(job,dict(applied)):
+            if keys & duplicates.keys(conn,dict(applied),identity) or exact_metadata(job,dict(applied)):
                 raise ValueError("Application history changed before POST")
         conn.execute("UPDATE jobgetter_submission_authority SET claimed_at=? WHERE attempt_id=?",(now(),aid))
         conn.commit()

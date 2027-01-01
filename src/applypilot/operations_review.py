@@ -26,35 +26,48 @@ def initialize(conn):
     from applypilot.scoring.review_requests import initialize as initialize_rescores
     initialize_rescores(conn)
     conn.commit()
+    duplicates.reconcile(conn)
 
 
 def decide(conn,url,decision,until=None,expected_hash=None):
     initialize(conn)
-    job=workflow.job_for(conn,url)
-    if expected_hash is not None and posting_hash(job)!=expected_hash:
-        raise ValueError("Posting changed; review again")
-    if decision=="approve" and availability.inactive(conn,job):
-        raise ValueError("Posting is closed")
-    if decision=="approve" and expected_hash!=posting_hash(job):
-        raise ValueError("Approval requires the current posting hash")
-    if decision not in ("dismiss","defer","restore","approve"):
-        raise ValueError("Invalid review decision")
-    if decision=="defer" and (not until or date.fromisoformat(until)<=date.fromisoformat(day())):
-        raise ValueError("Choose a future local calendar date")
-    if decision=="restore":
-        conn.execute("DELETE FROM jobgetter_review_decisions WHERE job_url=?",(job["url"],))
-    else:
-        conn.execute("""INSERT INTO jobgetter_review_decisions VALUES(?,?,?,?,?)
-            ON CONFLICT(job_url,posting_sha256) DO UPDATE SET decision=excluded.decision,
-            until_day=excluded.until_day,changed_at=excluded.changed_at""",
-            (job["url"],posting_hash(job),decision,until,stamp()))
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        job=workflow.job_for(conn,url)
+        if expected_hash is not None and posting_hash(job)!=expected_hash:
+            raise ValueError("Posting changed; review again")
+        if decision=="approve" and (availability.inactive(conn,job) or duplicates.blocked(conn,job)):
+            raise ValueError("Posting is closed or identity already resolved")
+        if decision=="approve" and expected_hash!=posting_hash(job):
+            raise ValueError("Approval requires the current posting hash")
+        if decision not in ("dismiss","defer","restore","approve"):
+            raise ValueError("Invalid review decision")
+        if decision=="defer" and (not until or date.fromisoformat(until)<=date.fromisoformat(day())):
+            raise ValueError("Choose a future local calendar date")
+        if decision=="restore":
+            identity=duplicates.index(conn)
+            conn.executemany("DELETE FROM jobgetter_review_decisions WHERE job_url=?",
+                             [(u,) for u in identity.members.get(job["url"],{job["url"]})])
+        else:
+            conn.execute("""INSERT INTO jobgetter_review_decisions VALUES(?,?,?,?,?)
+                ON CONFLICT(job_url,posting_sha256) DO UPDATE SET decision=excluded.decision,
+                until_day=excluded.until_day,changed_at=excluded.changed_at""",
+                (job["url"],posting_hash(job),decision,until,stamp()))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def approved(conn,job):
     row=conn.execute("SELECT decision FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
                      (job["url"],posting_hash(job))).fetchone()
-    return bool(row and row[0]=="approve")
+    identity=duplicates.index(conn)
+    # Closure is independent of a stored approval; availability gates all
+    # preparation and submission paths without erasing candidate intent.
+    effective=identity.decision(job["url"])
+    return bool(row and row[0]=="approve" and effective and effective[0]=="approve"
+                and identity.representative.get(job["url"])==job["url"])
 
 
 def approve_documents(conn,url,expected_hash,bundle_id,material_root=None):
@@ -114,7 +127,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     # retain their independent approval and eligibility checks.
     ranked=[(job,preferences.rank(job,model),lifecycle.freshness(job,opts=life_opts)) for job in eligible_jobs(
         conn,min_score,manual_approval=lambda job:approved(conn,job),
-        review_candidate=lambda job:review_candidate(job,min_score,policy,autonomy_context))]
+        review_candidate=lambda job:review_candidate(job,min_score,policy,autonomy_context),include_resolved_for_counts=True)]
     def review_rank(pair):
         job,preference,fresh=pair
         fit=professional_fit(job,policy,autonomy_context)
@@ -126,12 +139,11 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
         if ledger.find_conflict(conn,job):
             counts["held"]+=1
             continue
-        decision=conn.execute("""SELECT decision,until_day FROM jobgetter_review_decisions
-            WHERE job_url=? AND posting_sha256=?""",(job["url"],posting_hash(job))).fetchone()
-        if decision and decision["decision"]=="dismiss":
+        decision=duplicates.decision(conn,job)
+        if decision and decision[0]=="dismiss":
             counts["dismissed"]+=1
             continue
-        if decision and decision["decision"]=="defer" and decision["until_day"]>day():
+        if decision and decision[0]=="defer" and decision[1]>day():
             counts["deferred"]+=1
             continue
         bundle=None
@@ -210,9 +222,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
         job=dict(row)
         if job["url"] in auto_duplicates or availability.inactive(conn,job):
             continue
-        decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
-                              (job["url"],posting_hash(job))).fetchone()
-        if decision and (decision[0]=="dismiss" or (decision[0]=="defer" and decision[1]>day())):
+        if duplicates.blocked(conn,job) or ledger.find_conflict(conn,job):
             continue
         missing_count+=1
         item={**{k:job.get(k) for k in ("url","application_url","title","site","location","description","salary","discovered_at","company")},
@@ -229,7 +239,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     incomplete=sorted(incomplete_candidates,key=incomplete_key)[:min(50,limit)]
     dice_sample=sorted(dice_sample,key=incomplete_key)[:min(100,limit)]
     manual_duplicates=[dict(row) for row in conn.execute("""SELECT d.duplicate_url,d.canonical_url,j.title,c.title AS canonical_title
-        FROM jobgetter_manual_duplicates d LEFT JOIN jobs j ON j.url=d.duplicate_url
+        FROM (SELECT * FROM jobgetter_manual_duplicates UNION ALL SELECT * FROM jobgetter_duplicate_edges) d LEFT JOIN jobs j ON j.url=d.duplicate_url
         LEFT JOIN jobs c ON c.url=d.canonical_url ORDER BY d.created_at DESC LIMIT 500""")]
     auto_rows=[{"duplicate_url":u,"canonical_url":v} for u,v in sorted(auto_duplicates.items())]
     from applypilot.discovery.board_adapters import available_boards
@@ -240,7 +250,7 @@ def queue(conn,min_score=8,limit=60,material_root=None,answer_root=None,cfg=None
     tracked=dice_details.tracking(conn,min_score,"dice" in available_boards(cfg),opts["enrichment_jobs"]>0,opts["scoring_jobs"]>0)
     return {"review_selection_version":REVIEW_SELECTION_VERSION,"dice_tracking":tracked,"counts":counts,"jobs":result,"state_samples":state_samples,"shown":len(result),"manual_duplicates":manual_duplicates,"automatic_duplicates":auto_rows[:500],"automatic_duplicate_count":len(auto_rows),"archive_count":conn.execute("SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL").fetchone()[0],"archived_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in lifecycle.records(conn,cfg)],"closed_postings":[{**item,"preference":{"feedback":model[0].get(item["job_url"])}} for item in availability.records(conn)],
             "incomplete_count":missing_count,"incomplete_sample":incomplete,"dice_details_counts":dice_counts,"dice_incomplete_sample":dice_sample,
-            "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len(model[0]),"preference_sources":preferences.source_summary(model)}
+            "handoff_history":handoff.history(conn),"adaptive_feedback":summary(snapshot(conn,model),cfg),"preference_count":len({duplicates.index(conn).representative.get(u,u) for u in model[0]}),"preference_sources":preferences.source_summary(model)}
 
 
 def report_html(report):

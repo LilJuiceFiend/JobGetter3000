@@ -12,13 +12,16 @@ def triage(conn, policy=None, cfg=None):
     from applypilot.lifecycle import sweep
     sweep(conn,cfg)
     counts = Counter()
-    from applypilot.duplicates import links
+    from applypilot.duplicates import index, links
     from applypilot.availability import closed
     # Prefer records with application history, prepared materials, or enrichment.
     # Distinct requisition identities survive even when their titles are identical.
     conn.execute("BEGIN IMMEDIATE")
     try:
+        identity=index(conn)
+        suppressed=identity.suppressed()
         manual=links(conn)
+        manual_members=set(manual)|set(manual.values())
         rows = [dict(row) for row in conn.execute("""
             SELECT * FROM jobs ORDER BY
                 CASE WHEN applied_at IS NOT NULL OR apply_status IN ('applied','in_progress') THEN 0
@@ -28,12 +31,12 @@ def triage(conn, policy=None, cfg=None):
         """)]
         seen = {}
         for job in rows:
-            if job["url"] in manual:
+            if job["url"] in suppressed and job["url"] in manual_members and not (job.get("applied_at") or job.get("apply_status") not in (None,"failed")):
                 conn.execute("UPDATE jobs SET jobgetter_state='duplicate',jobgetter_reason=? WHERE url=?",
-                             (json.dumps(["User confirmed duplicate of "+manual[job["url"]]]),job["url"]))
+                             (json.dumps(["Same job identity as "+suppressed[job["url"]]]),job["url"]))
                 counts["duplicate"]+=1
                 continue
-            if closed(conn,job):
+            if closed(conn,job,identity) and conn.execute("SELECT 1 FROM jobgetter_closed_postings WHERE job_url=?",(job["url"],)).fetchone():
                 conn.execute("UPDATE jobs SET jobgetter_state='closed',jobgetter_reason=? WHERE url=?",
                              (job.get("jobgetter_reason") if job.get("jobgetter_state")=="closed" and job.get("jobgetter_reason") else json.dumps(["Posting closure confirmed"]),job["url"]))
                 counts["closed"]+=1
@@ -44,7 +47,7 @@ def triage(conn, policy=None, cfg=None):
             protected = bool(job.get("applied_at") or job.get("apply_status") in ("applied", "in_progress")
                              or job.get("tailored_resume_path"))
             duplicate = next((seen[k] for k in sorted(keys) if k in seen), None)
-            if duplicate and not protected:
+            if duplicate and not protected and job["url"] in suppressed:
                 state, reasons = "duplicate", ["Same posting identity as " + duplicate]
             elif protected:
                 state, reasons = "protected", ["Existing application history or prepared materials"] + reasons

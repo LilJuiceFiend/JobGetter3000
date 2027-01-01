@@ -50,9 +50,7 @@ def default_stages(conn,cfg,opts,stop_requested=lambda:False,progress=lambda:Non
             from applypilot.availability import inactive
             if inactive(conn,job) or ledger.find_conflict(conn,job):
                 return False
-            row=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",
-                             (job["url"],posting_hash(job))).fetchone()
-            return bool(row and row["decision"]=="approve")
+            return review.approved(conn,job)
         r=run_materials(opts["min_score"],n,conn,job_filter=allowed,
                         manual_approval=lambda job:review.approved(conn,job),stop_requested=stop_requested,progress=progress,creative=True)
         return {**r,"actual":r["approved"]+r["errors"]+r["failed"],"no_work_reason":"no_approved_material_work" if not (r["approved"]+r["errors"]+r["failed"]) else None}

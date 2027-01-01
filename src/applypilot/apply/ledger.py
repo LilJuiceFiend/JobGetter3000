@@ -44,7 +44,8 @@ def initialize(conn):
 
 
 def find_conflict(conn, job):
-    keys = duplicates.keys(conn,job)
+    identity = duplicates.index(conn)
+    keys = duplicates.keys(conn,job,identity)
     if not keys:
         return "missing job identity"
     for key in sorted(keys):
@@ -57,7 +58,7 @@ def find_conflict(conn, job):
         WHERE j.applied_at IS NOT NULL OR j.apply_status IN ('applied','in_progress','submitted','uncertain')
         OR a.state IN ('reserved','submitting','submitted','uncertain','manual_applied','reserved_recovered')"""):
         prior=dict(row)
-        if keys & duplicates.keys(conn,prior):
+        if keys & duplicates.keys(conn,prior,identity):
             return "matching legacy application history"
         if exact_metadata(job,prior):
             return "matching company, role and pay in application history"

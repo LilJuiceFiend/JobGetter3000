@@ -24,7 +24,8 @@ def request(conn,url,expected):
     workflow.setup(conn)
     initialize(conn)
     job=workflow.job_for(conn,url)
-    if job.get("archived_at") or expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed") or ledger.find_conflict(conn,job):
+    from applypilot import duplicates
+    if duplicates.blocked(conn,job) or job.get("archived_at") or expected!=posting_hash(job) or not job.get("full_description") or job.get("jobgetter_state") in ("reject","duplicate","protected","closed") or ledger.find_conflict(conn,job):
         raise ValueError("Posting changed or protected")
     from applypilot.scoring import retry
     retry.initialize(conn)
@@ -39,10 +40,12 @@ def pending(conn,limit):
         JOIN jobs j ON j.url=r.job_url WHERE COALESCE(j.jobgetter_state,'') NOT IN ('reject','duplicate','protected','closed') AND j.archived_at IS NULL
         AND j.applied_at IS NULL AND COALESCE(j.apply_status,'') NOT IN ('applied','in_progress','submitted','uncertain')
         AND COALESCE(j.full_description,'')<>'' ORDER BY r.requested_at""")
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
     jobs=[]
     for row in rows:
         job=dict(row)
-        if job.pop("requested_hash")!=posting_hash(job):
+        if identity.blocked(job["url"]) or job.pop("requested_hash")!=posting_hash(job):
             continue
         jobs.append(job)
         if limit>0 and len(jobs)>=limit:
@@ -57,7 +60,8 @@ def store(conn,job,result,now):
     current=dict(row)
     digest=posting_hash(job)
     from applypilot.availability import inactive
-    if inactive(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
+    from applypilot import duplicates
+    if duplicates.blocked(conn,current) or inactive(conn,current) or posting_hash(current)!=digest or current.get("jobgetter_state") in ("reject","duplicate","protected") or current.get("applied_at") or current.get("apply_status") not in (None,"failed"):
         return False
     if any(current.get(k) is not None for k in ("fit_score","fit_basis_points","fit_provenance")):
         prior_digest = digest
