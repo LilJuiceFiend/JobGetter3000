@@ -137,3 +137,21 @@ def test_linking_during_reserved_application_does_not_change_owned_keys(db):
     link(db,b,a)
     with pytest.raises(ValueError,match="identity changed"):
         authority.claim_post(db,aid,binding["token"],"fixture","fixture")
+
+
+def test_dice_tracking_does_not_offer_an_action_for_resolved_alias(db):
+    from applypilot.discovery import dice_details
+    from applypilot.discovery import registry
+    registry.initialize(db)
+    a=job(db,1,title="C# Developer I",salary=None)
+    b=job(db,2,title="C# Developer II",salary=None,fit_score=6)
+    dice_details.initialize(db)
+    db.execute("""INSERT INTO jobgetter_dice_detail_requests
+        (job_url,posting_sha256,guid,status,requested_at) VALUES(?,?,?,'queued',?)""",
+        (b["url"],posting_hash(b),"fixture","2027-01-01"))
+    db.commit()
+    operations_review.decide(db,a["url"],"dismiss",expected_hash=posting_hash(a))
+    link(db,b,a)
+    item=next(x for x in dice_details.tracking(db,8,True,True,True) if x["url"]==b["url"])
+    assert item["status"]=="Rejected"
+    assert not item["can_retry"]

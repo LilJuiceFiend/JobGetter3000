@@ -227,23 +227,29 @@ def tracking(conn,min_score,enabled=True,enrichment_enabled=True,scoring_enabled
             WHERE r.job_url IS NULL AND j.site='dice' AND COALESCE(j.full_description,'')<>''
             AND j.fit_score IS NULL AND j.applied_at IS NULL ORDER BY j.detail_scraped_at DESC LIMIT ?""",
             (limit-len(rows),)).fetchall()
+    from applypilot import duplicates
+    identity=duplicates.index(conn)
     for row in rows:
         job=dict(row)
         digest=posting_hash(job)
         status=job["request_status"]
-        decision=conn.execute("SELECT decision,until_day FROM jobgetter_review_decisions WHERE job_url=? AND posting_sha256=?",(job["url"],digest)).fetchone()
-        if job.get("applied_at"):
+        decision=identity.decision(job["url"])
+        if job.get("applied_at") or (decision and decision[0]=="applied"):
             label="Applied"
+        elif decision and decision[0]=="held":
+            label="Application held"
         elif availability.closed(conn,job):
             label="Posting closed"
         elif job.get("archived_at"):
             label="Archived; revalidate from review archive"
         elif decision and decision[0]=="dismiss":
             label="Rejected"
-        elif job.get("jobgetter_state") in ("reject","duplicate","protected"):
-            label="Excluded: "+job["jobgetter_state"]
         elif decision and decision[0]=="defer" and decision[1] and decision[1]>day():
             label="Deferred"
+        elif identity.representative.get(job["url"])!=job["url"]:
+            label="Linked duplicate; review retained listing"
+        elif job.get("jobgetter_state") in ("reject","duplicate","protected"):
+            label="Excluded: "+job["jobgetter_state"]
         elif job.get("full_description"):
             if job.get("fit_score") is not None:
                 label="Scored; eligible for review" if job["fit_score"]>=min_score else "Scored below review threshold"
